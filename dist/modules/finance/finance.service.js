@@ -23,7 +23,6 @@ const cash_service_1 = require("../cash/cash.service");
 const D = (value) => new client_1.Prisma.Decimal(value.toFixed());
 const toDec = (value) => (0, domain_1.dec)(value?.toFixed() ?? 0);
 const CURRENCIES = ['LAK', 'THB', 'USD'];
-const NON_APAR_PARTNER_CODES = new Set(['CABINET', 'CASHIER', 'WITHDRAW']);
 /**
  * ບັນຊີທີ່ລາຍງານ COH / ຄວາມຮັ່ງມີ ຊອກດ້ວຍ code (`ledger.service.ts`) —
  * ຊື່ແກ້ໄດ້ ແຕ່ລຶບ ຫຼື ປິດບໍ່ໄດ້, ບໍ່ດັ່ງນັ້ນເງິນຝາກຂອງບັນຊີນັ້ນຫຼຸດອອກຈາກ
@@ -659,7 +658,6 @@ let FinanceService = class FinanceService {
     }
     async consignments(status, query, user) {
         const range = this.range.resolve(query, user);
-        const timeWin = this.range.resolveTimeWindow(range, query);
         const q = query.search?.trim();
         const searchWhere = q
             ? {
@@ -678,18 +676,12 @@ let FinanceService = class FinanceService {
          * ຖ້າກອງຕາມວັນທີສ້າງຢ່າງດຽວ ລາຍການທີ່ຮັບຝາກມື້ວານຈະຫາຍໄປຈາກໜ້າຈໍພໍ
          * ຂຶ້ນມື້ໃໝ່ ທັງທີ່ຄຳຍັງຢູ່ໃນຮ້ານ — ພະນັກງານຈຶ່ງບໍ່ຮູ້ວ່າຍັງຖືຂອງໃຜຢູ່.
          * ສະນັ້ນ: ລາຍການໃນຊ່ວງວັນທີ ບວກກັບ ລາຍການທີ່ຍັງ HELD ທັງໝົດ.
-         * ເມື່ອມີຕົວກອງຊ່ວງເວລາ (start_time / end_time), ກອງຕາມຊ່ວງ timestamp ທີ່ຂໍໂດຍກົງ.
          */
-        const inRange = { createdAt: timeWin ?? history_range_service_1.HistoryRangeService.window(range) };
+        const inRange = { createdAt: history_range_service_1.HistoryRangeService.window(range) };
         const stillHeld = { status: 'HELD' };
-        const dateOrStatusWhere = timeWin
-            ? {
-                ...inRange,
-                ...(status ? { status } : {}),
-            }
-            : status
-                ? { status, ...(status === 'HELD' ? {} : inRange) }
-                : { OR: [inRange, stillHeld] };
+        const dateOrStatusWhere = status
+            ? { status, ...(status === 'HELD' ? {} : inRange) }
+            : { OR: [inRange, stillHeld] };
         const andClauses = [dateOrStatusWhere];
         if (searchWhere)
             andClauses.push(searchWhere);
@@ -776,6 +768,9 @@ let FinanceService = class FinanceService {
         ]);
         if (!partner)
             throw new common_1.NotFoundException('ບໍ່ພົບ Supplier / ຄູ່ຄ້າ');
+        if (!partner.tracksCashApAr) {
+            throw new common_1.BadRequestException(`ແຫຼ່ງ "${partner.nameLo}" ບໍ່ໄດ້ເປີດຕິດຕາມ AP/AR (Cash)`);
+        }
         if (!category)
             throw new common_1.NotFoundException('ບໍ່ພົບປະເພດລາຍການ');
         if (category.side !== null && category.side !== side) {
@@ -1019,8 +1014,8 @@ let FinanceService = class FinanceService {
             if (activeRows.length > 0)
                 return activeRows;
             // Keep active AP/AR partners visible with a zero row (like AP/AR GOLD)
-            // so users always see Supplier / Smith names even before any movement.
-            if (partner.isActive && !NON_APAR_PARTNER_CODES.has(partner.code)) {
+            // so users always see tracked Supplier / Smith names even before any movement.
+            if (partner.isActive && partner.tracksCashApAr) {
                 return [rows[0]];
             }
             return [];
@@ -1088,14 +1083,109 @@ let FinanceService = class FinanceService {
             this.prisma.cashApArLedger.findMany({
                 where,
                 include: { partner: true, category: true, bankAccount: true },
-                orderBy: [{ businessDate: 'desc' }, { sequence: 'desc' }],
+                orderBy: [{ businessDate: 'desc' }, { createdAt: 'desc' }, { sequence: 'desc' }],
                 skip: range.skip,
                 take: range.take,
             }),
             this.prisma.cashApArLedger.count({ where }),
         ]);
+        const creditIds = [
+            ...new Set(rows
+                .filter((r) => r.refId &&
+                (r.refType === 'CREDIT_RECEIPT' || r.refType === 'CREDIT_ISSUED'))
+                .map((r) => r.refId)),
+        ];
+        const creditById = new Map();
+        if (creditIds.length > 0) {
+            const credits = await this.prisma.goldCredit.findMany({
+                where: { id: { in: creditIds } },
+                select: {
+                    id: true,
+                    code: true,
+                    customer: { select: { phone: true } },
+                    receipts: {
+                        select: {
+                            id: true,
+                            method: true,
+                            bankAccountId: true,
+                            currency: true,
+                            amount: true,
+                            amountLak: true,
+                            changeLak: true,
+                            isDownPayment: true,
+                            createdAt: true,
+                            bankAccount: { select: { id: true, code: true, nameLo: true } },
+                        },
+                        orderBy: { createdAt: 'asc' },
+                    },
+                },
+            });
+            for (const c of credits) {
+                creditById.set(c.id, c);
+            }
+        }
+        const enrichedRows = rows.map((row) => {
+            if (!row.refId ||
+                (row.refType !== 'CREDIT_RECEIPT' && row.refType !== 'CREDIT_ISSUED')) {
+                return row;
+            }
+            const credit = creditById.get(row.refId);
+            if (!credit)
+                return row;
+            const isDown = row.refType === 'CREDIT_ISSUED';
+            const candidates = credit.receipts.filter((r) => r.isDownPayment === isDown);
+            const rowTs = row.createdAt.getTime();
+            // ຈັດກຸ່ມ CreditReceipt ທີ່ບັນທຶກໃນຮອບດຽວກັນ (ພາຍໃນ 2 ວິນາທີ) ແລ້ວເລືອກກຸ່ມທີ່ໃກ້ createdAt ຂອງແຖວທີ່ສຸດ.
+            let matchedReceipts = candidates.filter((r) => r.createdAt.getTime() === rowTs);
+            if (matchedReceipts.length === 0 && candidates.length > 0) {
+                let bestDiff = Infinity;
+                let bestTs = 0;
+                for (const r of candidates) {
+                    const diff = Math.abs(r.createdAt.getTime() - rowTs);
+                    if (diff < bestDiff) {
+                        bestDiff = diff;
+                        bestTs = r.createdAt.getTime();
+                    }
+                }
+                if (bestDiff <= 10_000) {
+                    matchedReceipts = candidates.filter((r) => Math.abs(r.createdAt.getTime() - bestTs) <= 2_000);
+                }
+            }
+            let resolvedMethod = row.method;
+            let resolvedBankAccountId = row.bankAccountId;
+            let resolvedBankAccount = row.bankAccount;
+            if (row.refType === 'CREDIT_RECEIPT' && !resolvedMethod && matchedReceipts.length > 0) {
+                const methods = new Set(matchedReceipts.map((r) => r.method));
+                if (methods.size === 1) {
+                    resolvedMethod = matchedReceipts[0].method;
+                    if (resolvedMethod === 'BANK') {
+                        const bankIds = new Set(matchedReceipts.map((r) => r.bankAccountId).filter(Boolean));
+                        if (bankIds.size === 1) {
+                            const matchBank = matchedReceipts.find((r) => r.bankAccount)?.bankAccount ?? null;
+                            resolvedBankAccountId = matchedReceipts[0].bankAccountId;
+                            if (matchBank) {
+                                resolvedBankAccount = {
+                                    id: matchBank.id,
+                                    code: matchBank.code,
+                                    nameLo: matchBank.nameLo,
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            return {
+                ...row,
+                method: resolvedMethod,
+                bankAccountId: resolvedBankAccountId,
+                bankAccount: resolvedBankAccount,
+                creditCode: credit.code,
+                customerPhone: credit.customer.phone,
+                creditReceipts: matchedReceipts,
+            };
+        });
         // ຜູ້ບັນທຶກ — ລູກຄ້າຂໍໃຫ້ເຫັນທຸກ Module ທີ່ມີການລົງລາຍການ.
-        return this.range.page(await this.audit.withCreatorNames(rows), total, range);
+        return this.range.page(await this.audit.withCreatorNames(enrichedRows), total, range);
     }
     /** Sequential code: <PREFIX>-YYMMDD-NNN. */
     async nextCode(tx, model, prefix) {

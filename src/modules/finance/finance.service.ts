@@ -10,13 +10,14 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/services/audit.service';
 import { HistoryRangeService } from '../../common/services/history-range.service';
 import { CodeGeneratorService } from '../../common/services/code-generator.service';
-import type { HistoryRangeDto, TimeSearchHistoryRangeDto } from '../../common/dto/history-range.dto';
+import type { HistoryRangeDto } from '../../common/dto/history-range.dto';
 import { BusinessDayService } from '../../common/services/business-day.service';
 import { ApArPostingService } from '../../common/services/apar-posting.service';
 import { CashService } from '../cash/cash.service';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import type {
   ApArCashHistoryDto,
+  ConsignmentListDto,
   CreateApArCashCategoryDto,
   CreateApArCashEntryDto,
   CreateBankAccountDto,
@@ -31,7 +32,6 @@ import type {
 const D = (value: Decimal) => new Prisma.Decimal(value.toFixed());
 const toDec = (value: Prisma.Decimal | null | undefined) => dec(value?.toFixed() ?? 0);
 const CURRENCIES: Currency[] = ['LAK', 'THB', 'USD'];
-const NON_APAR_PARTNER_CODES = new Set(['CABINET', 'CASHIER', 'WITHDRAW']);
 
 /**
  * ບັນຊີທີ່ລາຍງານ COH / ຄວາມຮັ່ງມີ ຊອກດ້ວຍ code (`ledger.service.ts`) —
@@ -776,11 +776,10 @@ export class FinanceService {
 
   async consignments(
     status: 'HELD' | 'RETURNED' | undefined,
-    query: TimeSearchHistoryRangeDto,
+    query: ConsignmentListDto,
     user?: AuthenticatedUser,
   ) {
     const range = this.range.resolve(query, user);
-    const timeWin = this.range.resolveTimeWindow(range, query);
     const q = query.search?.trim();
     const searchWhere: Prisma.ConsignmentWhereInput | undefined = q
       ? {
@@ -800,18 +799,12 @@ export class FinanceService {
      * ຖ້າກອງຕາມວັນທີສ້າງຢ່າງດຽວ ລາຍການທີ່ຮັບຝາກມື້ວານຈະຫາຍໄປຈາກໜ້າຈໍພໍ
      * ຂຶ້ນມື້ໃໝ່ ທັງທີ່ຄຳຍັງຢູ່ໃນຮ້ານ — ພະນັກງານຈຶ່ງບໍ່ຮູ້ວ່າຍັງຖືຂອງໃຜຢູ່.
      * ສະນັ້ນ: ລາຍການໃນຊ່ວງວັນທີ ບວກກັບ ລາຍການທີ່ຍັງ HELD ທັງໝົດ.
-     * ເມື່ອມີຕົວກອງຊ່ວງເວລາ (start_time / end_time), ກອງຕາມຊ່ວງ timestamp ທີ່ຂໍໂດຍກົງ.
      */
-    const inRange = { createdAt: timeWin ?? HistoryRangeService.window(range) };
+    const inRange = { createdAt: HistoryRangeService.window(range) };
     const stillHeld = { status: 'HELD' as const };
-    const dateOrStatusWhere: Prisma.ConsignmentWhereInput = timeWin
-      ? {
-          ...inRange,
-          ...(status ? { status } : {}),
-        }
-      : status
-        ? { status, ...(status === 'HELD' ? {} : inRange) }
-        : { OR: [inRange, stillHeld] };
+    const dateOrStatusWhere: Prisma.ConsignmentWhereInput = status
+      ? { status, ...(status === 'HELD' ? {} : inRange) }
+      : { OR: [inRange, stillHeld] };
 
     const andClauses: Prisma.ConsignmentWhereInput[] = [dateOrStatusWhere];
     if (searchWhere) andClauses.push(searchWhere);
@@ -905,6 +898,9 @@ export class FinanceService {
       }),
     ]);
     if (!partner) throw new NotFoundException('ບໍ່ພົບ Supplier / ຄູ່ຄ້າ');
+    if (!partner.tracksCashApAr) {
+      throw new BadRequestException(`ແຫຼ່ງ "${partner.nameLo}" ບໍ່ໄດ້ເປີດຕິດຕາມ AP/AR (Cash)`);
+    }
     if (!category) throw new NotFoundException('ບໍ່ພົບປະເພດລາຍການ');
     if (category.side !== null && category.side !== side) {
       throw new BadRequestException(`ປະເພດລາຍການ "${category.nameLo}" ໃຊ້ໄດ້ສະເພາະດ້ານ ${category.side}`);
@@ -1202,8 +1198,8 @@ export class FinanceService {
       if (activeRows.length > 0) return activeRows;
 
       // Keep active AP/AR partners visible with a zero row (like AP/AR GOLD)
-      // so users always see Supplier / Smith names even before any movement.
-      if (partner.isActive && !NON_APAR_PARTNER_CODES.has(partner.code)) {
+      // so users always see tracked Supplier / Smith names even before any movement.
+      if (partner.isActive && partner.tracksCashApAr) {
         return [rows[0]!];
       }
       return [];
@@ -1281,14 +1277,148 @@ export class FinanceService {
       this.prisma.cashApArLedger.findMany({
         where,
         include: { partner: true, category: true, bankAccount: true },
-        orderBy: [{ businessDate: 'desc' }, { sequence: 'desc' }],
+        orderBy: [{ businessDate: 'desc' }, { createdAt: 'desc' }, { sequence: 'desc' }],
         skip: range.skip,
         take: range.take,
       }),
       this.prisma.cashApArLedger.count({ where }),
     ]);
+
+    const creditIds = [
+      ...new Set(
+        rows
+          .filter(
+            (r) =>
+              r.refId &&
+              (r.refType === 'CREDIT_RECEIPT' || r.refType === 'CREDIT_ISSUED'),
+          )
+          .map((r) => r.refId!),
+      ),
+    ];
+
+    const creditById = new Map<
+      string,
+      {
+        id: string;
+        code: string;
+        customer: { phone: string };
+        receipts: Array<{
+          id: string;
+          method: 'CASH' | 'BANK';
+          bankAccountId: string | null;
+          currency: Currency;
+          amount: Prisma.Decimal;
+          amountLak: Prisma.Decimal;
+          changeLak: Prisma.Decimal;
+          isDownPayment: boolean;
+          createdAt: Date;
+          bankAccount: { id: string; code: string; nameLo: string } | null;
+        }>;
+      }
+    >();
+
+    if (creditIds.length > 0) {
+      const credits = await this.prisma.goldCredit.findMany({
+        where: { id: { in: creditIds } },
+        select: {
+          id: true,
+          code: true,
+          customer: { select: { phone: true } },
+          receipts: {
+            select: {
+              id: true,
+              method: true,
+              bankAccountId: true,
+              currency: true,
+              amount: true,
+              amountLak: true,
+              changeLak: true,
+              isDownPayment: true,
+              createdAt: true,
+              bankAccount: { select: { id: true, code: true, nameLo: true } },
+            },
+            orderBy: { createdAt: 'asc' },
+          },
+        },
+      });
+      for (const c of credits) {
+        creditById.set(c.id, c);
+      }
+    }
+
+    const enrichedRows = rows.map((row) => {
+      if (
+        !row.refId ||
+        (row.refType !== 'CREDIT_RECEIPT' && row.refType !== 'CREDIT_ISSUED')
+      ) {
+        return row;
+      }
+      const credit = creditById.get(row.refId);
+      if (!credit) return row;
+
+      const isDown = row.refType === 'CREDIT_ISSUED';
+      const candidates = credit.receipts.filter((r) => r.isDownPayment === isDown);
+      const rowTs = row.createdAt.getTime();
+
+      // ຈັດກຸ່ມ CreditReceipt ທີ່ບັນທຶກໃນຮອບດຽວກັນ (ພາຍໃນ 2 ວິນາທີ) ແລ້ວເລືອກກຸ່ມທີ່ໃກ້ createdAt ຂອງແຖວທີ່ສຸດ.
+      let matchedReceipts = candidates.filter((r) => r.createdAt.getTime() === rowTs);
+      if (matchedReceipts.length === 0 && candidates.length > 0) {
+        let bestDiff = Infinity;
+        let bestTs = 0;
+        for (const r of candidates) {
+          const diff = Math.abs(r.createdAt.getTime() - rowTs);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestTs = r.createdAt.getTime();
+          }
+        }
+        if (bestDiff <= 10_000) {
+          matchedReceipts = candidates.filter(
+            (r) => Math.abs(r.createdAt.getTime() - bestTs) <= 2_000,
+          );
+        }
+      }
+
+      let resolvedMethod = row.method;
+      let resolvedBankAccountId = row.bankAccountId;
+      let resolvedBankAccount = row.bankAccount;
+
+      if (row.refType === 'CREDIT_RECEIPT' && !resolvedMethod && matchedReceipts.length > 0) {
+        const methods = new Set(matchedReceipts.map((r) => r.method));
+        if (methods.size === 1) {
+          resolvedMethod = matchedReceipts[0]!.method;
+          if (resolvedMethod === 'BANK') {
+            const bankIds = new Set(
+              matchedReceipts.map((r) => r.bankAccountId).filter(Boolean),
+            );
+            if (bankIds.size === 1) {
+              const matchBank = matchedReceipts.find((r) => r.bankAccount)?.bankAccount ?? null;
+              resolvedBankAccountId = matchedReceipts[0]!.bankAccountId;
+              if (matchBank) {
+                resolvedBankAccount = {
+                  id: matchBank.id,
+                  code: matchBank.code,
+                  nameLo: matchBank.nameLo,
+                } as typeof row.bankAccount;
+              }
+            }
+          }
+        }
+      }
+
+      return {
+        ...row,
+        method: resolvedMethod,
+        bankAccountId: resolvedBankAccountId,
+        bankAccount: resolvedBankAccount,
+        creditCode: credit.code,
+        customerPhone: credit.customer.phone,
+        creditReceipts: matchedReceipts,
+      };
+    });
+
     // ຜູ້ບັນທຶກ — ລູກຄ້າຂໍໃຫ້ເຫັນທຸກ Module ທີ່ມີການລົງລາຍການ.
-    return this.range.page(await this.audit.withCreatorNames(rows), total, range);
+    return this.range.page(await this.audit.withCreatorNames(enrichedRows), total, range);
   }
 
   /** Sequential code: <PREFIX>-YYMMDD-NNN. */

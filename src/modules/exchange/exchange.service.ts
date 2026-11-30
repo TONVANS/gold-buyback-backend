@@ -609,7 +609,7 @@ export class ExchangeService {
     });
   }
 
-  /** payment ກົດ Approve / Reject. */
+  /** payment ກົດ Approve / Reject — ເມື່ອ Approve ປ່ຽນສະຖານະເປັນ COMPLETED ທັນທີ. */
   async review(
     id: string,
     dto: ReviewExchangeDto,
@@ -622,8 +622,9 @@ export class ExchangeService {
     });
     if (!exchange) throw new NotFoundException('ບໍ່ພົບລາຍການ');
 
-    const next: ApprovalStatus = dto.decision === 'APPROVED' ? 'APPROVED' : 'REJECTED';
-    this.approval.assertTransition(exchange.status, next);
+    const decisionStatus: ApprovalStatus = dto.decision === 'APPROVED' ? 'APPROVED' : 'REJECTED';
+    this.approval.assertTransition(exchange.status, decisionStatus);
+    const next: ApprovalStatus = dto.decision === 'APPROVED' ? 'COMPLETED' : 'REJECTED';
 
     const isIncoming = dec(exchange.totalPayable.toFixed()).lt(0);
     const day = await this.businessDay.current();
@@ -791,8 +792,8 @@ export class ExchangeService {
     });
     if (!exchange) throw new NotFoundException('ບໍ່ພົບລາຍການ');
 
-    if (exchange.status !== 'APPROVED') {
-      throw new ConflictException('ຊຳລະຄ້າງໄດ້ສະເພາະລາຍການທີ່ອະນຸມັດແລ້ວ');
+    if (!['APPROVED', 'COMPLETED'].includes(exchange.status)) {
+      throw new ConflictException('ຊຳລະຄ້າງໄດ້ສະເພາະລາຍການທີ່ອະນຸມັດແລ້ວ ຫຼື ສຳເລັດແລ້ວ');
     }
 
     const outstanding = dec(exchange.outstandingAmount.toFixed());

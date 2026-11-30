@@ -34,6 +34,7 @@ export class CreatePartnerDto extends LegacyCode {
   @IsIn(['IN', 'OUT', 'BOTH']) direction: 'IN' | 'OUT' | 'BOTH';
   @IsOptional() @IsIn(['FACTORY', 'SMITH', 'SUPPLIER', 'INTERNAL']) type?: PartnerType;
   @IsOptional() @IsBoolean() tracksGoldApAr?: boolean;
+  @IsOptional() @IsBoolean() tracksCashApAr?: boolean;
 }
 
 /**
@@ -62,6 +63,7 @@ export class UpdatePartnerDto {
   @IsOptional() @IsIn(['IN', 'OUT', 'BOTH']) direction?: 'IN' | 'OUT' | 'BOTH';
   @IsOptional() @IsIn(['FACTORY', 'SMITH', 'SUPPLIER', 'INTERNAL']) type?: PartnerType;
   @IsOptional() @IsBoolean() tracksGoldApAr?: boolean;
+  @IsOptional() @IsBoolean() tracksCashApAr?: boolean;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
 

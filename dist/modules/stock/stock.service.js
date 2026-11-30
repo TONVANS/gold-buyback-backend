@@ -95,6 +95,9 @@ let StockService = class StockService {
         const day = await this.businessDay.current();
         // ຄ່າແຮງ ມີແຕ່ຝັ່ງ Stock (NEW); ຖ້າ client ເກົ່າສົ່ງມາກັບ OLD ກໍຖິ້ມ.
         const laborFeeThb = dto.scope === 'NEW' ? (0, domain_1.dec)(dto.laborFeeThb ?? 0) : (0, domain_1.dec)(0);
+        if (dto.scope === 'NEW' && laborFeeThb.gt(0) && !partner.tracksCashApAr) {
+            throw new common_1.BadRequestException(`ແຫຼ່ງ "${partner.nameLo}" ບໍ່ໄດ້ເປີດຕິດຕາມ AP/AR (Cash) — ບໍ່ສາມາດບັນທຶກຄ່າແຮງຊ່າງໄດ້`);
+        }
         return this.prisma.$transaction(async (tx) => {
             const movement = await tx.stockMovement.create({
                 data: {
@@ -756,6 +759,12 @@ let StockService = class StockService {
      *  ຄຳຕົ້ມ — ມອບເປັນລາຍການ: ເລືອກ Buyback ຄຳຕົ້ມ ທີ່ຍັງບໍ່ໄດ້ມອບ ຫຼາຍລາຍການ
      *  ຕໍ່ຄັ້ງ ແລະ ບໍ່ໄລ່ເປັນຮອບ (ຕາມທີ່ລູກຄ້າແຈ້ງ).
      */
+    /**
+     * ມອບຄຳລະຫວ່າງມື້ / ຕອນປິດກະ (TOR §4.2).
+     *
+     * ທັງໜ້າ "ຄຳເກົ່າ" ແລະ form "ປິດກະ" ເອີ້ນຜ່ານ helper ດຽວກັນເພື່ອໃຫ້ຮອບທີ,
+     * ການກວດນ້ຳໜັກ/ຕົ້ນທຶນ ແລະ ການແຈ້ງເຕືອນຫາສາງຄືກັນທຸກຈຸດ.
+     */
     async createHandover(dto, user, shiftId) {
         if (dto.lines?.length && dto.buybackIds?.length) {
             throw new common_1.BadRequestException('ບໍ່ສາມາດສົ່ງທັງ lines ແລະ buybackIds ພ້ອມກັນໄດ້');
@@ -788,27 +797,35 @@ let StockService = class StockService {
             }, user, shiftId);
         }
         const day = await this.businessDay.current();
-        // ── ຄຳຕົ້ມ: ນ້ຳໜັກມາຈາກລາຍການທີ່ເລືອກ, ບໍ່ແມ່ນຈາກຊ່ອງປ້ອນ
-        const ids = [...new Set(dto.buybackIds ?? [])];
-        const { items, weightG, warehouseCost } = await this.buildBoiledHandoverItems(this.prisma, goldType.id, ids);
-        const handover = await this.prisma.$transaction(async (tx) => 
-        // ຄຳຕົ້ມ ບໍ່ໄລ່ເປັນຮອບ => roundNo ປະໄວ້ null.
-        tx.goldHandover.create({
+        return this.prisma.$transaction((tx) => this.createBoiledHandoverInTx(tx, dto.buybackIds ?? [], dto.note ?? null, user, shiftId, day.id, goldType));
+    }
+    /** ສ້າງໃບມອບຄຳຕົ້ມພາຍໃນ transaction ທີ່ເປີດຢູ່ (ໃຊ້ຮ່ວມກັບປິດກະ). */
+    async createBoiledHandoverInTx(tx, buybackIds, note, user, shiftId, businessDayId, knownGoldType) {
+        const goldType = knownGoldType ??
+            (await tx.goldType.findFirst({
+                where: { code: 'BOILED', deletedAt: null },
+                select: { id: true, nameLo: true },
+            }));
+        if (!goldType)
+            throw new common_1.NotFoundException('ບໍ່ພົບປະເພດຄຳຕົ້ມ');
+        const ids = [...new Set(buybackIds)];
+        const { items, weightG, warehouseCost } = await this.buildBoiledHandoverItems(tx, goldType.id, ids);
+        const handover = await tx.goldHandover.create({
             data: {
                 code: await this.nextCode(tx, 'HO'),
                 shiftId,
-                businessDayId: day.id,
+                businessDayId,
                 goldTypeId: goldType.id,
                 roundNo: null,
                 weightG: D(weightG),
                 warehouseCost: D(warehouseCost),
-                note: dto.note ?? null,
+                note: note?.trim() || null,
                 status: 'PENDING',
                 createdById: user.id,
                 items: { create: items },
             },
             include: { items: true, goldType: true },
-        }));
+        });
         await this.notifications.notify({
             kind: 'GOLD_HANDOVER',
             recipientRole: 'WAREHOUSE',
@@ -816,7 +833,7 @@ let StockService = class StockService {
             body: `${handover.code} — ${goldType.nameLo} ${items.length} ລາຍການ — ${weightG.toFixed()} g`,
             refType: 'GoldHandover',
             refId: handover.id,
-        });
+        }, tx);
         return handover;
     }
     /** ຍອດເງິນທີ່ຈ່າຍຈິງໃຫ້ລູກຄ້າ (ກີບ) ຂອງບິນ Buyback. */
@@ -830,8 +847,8 @@ let StockService = class StockService {
      *   ຕົ້ນທຶນ = (ນ້ຳໜັກ ÷ 15) × ລາຄາຊື້ຄືນ 1 ບາດ
      * ຄືນ 0 ຖ້າຍັງບໍ່ໄດ້ຕັ້ງລາຄາ ເພື່ອບໍ່ໃຫ້ໜ້າສະຫຼຸບ crash ເທິງຖານຂໍ້ມູນໃໝ່.
      */
-    async loadProductBuybackRates() {
-        const snapshot = await this.prisma.priceSnapshot.findFirst({
+    async loadProductBuybackRates(client = this.prisma) {
+        const snapshot = await client.priceSnapshot.findFirst({
             orderBy: { effectiveAt: 'desc' },
             include: { lines: true },
         });
@@ -956,6 +973,7 @@ let StockService = class StockService {
             return {
                 goldType,
                 out,
+                stockIn: out,
                 pure: null,
                 glass: null,
                 shortfall: null,
@@ -970,39 +988,48 @@ let StockService = class StockService {
         if (!pure.isFinite() || pure.isNegative() || !glass.isFinite() || glass.isNegative()) {
             throw new common_1.BadRequestException(`${goldType.nameLo}: ເນື້ອລ້ວນ ແລະ ມີແກ້ວ ຕ້ອງບໍ່ຕິດລົບ`);
         }
-        if (pure.plus(glass).lt(out)) {
-            throw new common_1.BadRequestException(`${goldType.nameLo}: ເນື້ອລ້ວນ + ມີແກ້ວ (${pure.plus(glass).toFixed()} g) ນ້ອຍກວ່ານ້ຳໜັກລວມອອກ (${out.toFixed()} g)`);
+        // ນ້ຳໜັກຕົວຈິງທີ່ເຂົ້າ Stock (OLD) ແມ່ນ ເນື້ອລ້ວນ + ມີແກ້ວ (ຫຼາຍກວ່າ ນ້ຳໜັກລວມອອກ ໄດ້ ແຕ່ນ້ອຍກວ່າບໍ່ໄດ້).
+        const stockIn = pure.plus(glass);
+        if (stockIn.lt(out)) {
+            throw new common_1.BadRequestException(`${goldType.nameLo}: ເນື້ອລ້ວນ + ມີແກ້ວ (${stockIn.toFixed()} g) ນ້ອຍກວ່ານ້ຳໜັກລວມອອກ (${out.toFixed()} g)`);
         }
         return {
             goldType,
             out,
+            stockIn,
             pure,
             glass,
-            shortfall: out.minus(pure).minus(glass),
+            shortfall: out.minus(stockIn),
             cost: costFor(goldType, out),
         };
     }
+    localDateKey(at) {
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+    }
     /**
-     * ຍອດຄຳເກົ່າ ແລະ ຕົ້ນທຶນທີ່ຮັບເຂົ້າໃນມື້ການຄ້ານີ້ ແຍກຕາມປະເພດຄຳ:
-     * - ນ້ຳໜັກ Buyback + ນ້ຳໜັກຄຳເກົ່າເຕັມຈຳນວນຈາກການປ່ຽນ (`oldLines`, ຕາມ Excel Dashboard).
-     * - ຕົ້ນທຶນ Buyback = ເງິນທີ່ຈ່າຍຈິງ; ຕົ້ນທຶນ Exchange = ເງິນທີ່ຈ່າຍຈິງ + ມູນຄ່າຄຳໃໝ່ທີ່ແລກອອກ
-     *   (ຄິດຈາກລາຄາຊື້ຄືນ 1 ບາດ ÷ 15 ໃນ /admin/products).
+     * ຍອດຄຳເກົ່າ ແລະ ຕົ້ນທຶນທີ່ຮັບເຂົ້າໃນຊ່ວງເວລາ ແຍກຕາມວັນທີທ້ອງຖິ່ນ ແລະ ປະເພດຄຳ:
+     * - ນ້ຳໜັກ Buyback + ນ້ຳໜັກຄຳເກົ່າເຕັມຈຳນວນຈາກການປ່ຽນ (`oldLines`).
+     * - ຕົ້ນທຶນ Buyback = ເງິນທີ່ຈ່າຍຈິງ; ຕົ້ນທຶນ Exchange = ເງິນທີ່ຈ່າຍຈິງ + ມູນຄ່າຄຳໃໝ່ທີ່ແລກອອກ.
+     * - ຂ້າມບິນເກົ່າທີ່ເຄີຍລົງ `StockOldLedger` ໂດຍກົງກ່ອນມີລະບົບ Handover.
      */
-    async loadTodayReceivedByType() {
-        const businessDate = business_day_service_1.BusinessDayService.localMidnight();
-        const tomorrow = new Date(businessDate);
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        const [buybacks, exchanges, productRates] = await Promise.all([
-            this.prisma.buyback.findMany({
+    async loadReceivedByDateAndType(start, end, preloadedRates, client = this.prisma) {
+        const [buybacks, exchanges, transfers, productRates] = await Promise.all([
+            client.buyback.findMany({
                 where: {
                     deletedAt: null,
                     status: 'COMPLETED',
                     OR: [
-                        { confirmedAt: { gte: businessDate, lt: tomorrow } },
-                        { confirmedAt: null, createdAt: { gte: businessDate, lt: tomorrow } },
+                        { confirmedAt: { gte: start, lt: end } },
+                        { confirmedAt: null, approvedAt: { gte: start, lt: end } },
+                        { confirmedAt: null, approvedAt: null, createdAt: { gte: start, lt: end } },
                     ],
                 },
                 select: {
+                    code: true,
+                    confirmedAt: true,
+                    approvedAt: true,
+                    createdAt: true,
                     goldTypeId: true,
                     weightG: true,
                     quantity: true,
@@ -1014,16 +1041,19 @@ let StockService = class StockService {
                     payments: { select: { amountLak: true, changeLak: true } },
                 },
             }),
-            this.prisma.goldExchange.findMany({
+            client.goldExchange.findMany({
                 where: {
                     deletedAt: null,
                     status: { in: ['APPROVED', 'COMPLETED'] },
                     OR: [
-                        { approvedAt: { gte: businessDate, lt: tomorrow } },
-                        { approvedAt: null, createdAt: { gte: businessDate, lt: tomorrow } },
+                        { approvedAt: { gte: start, lt: end } },
+                        { approvedAt: null, createdAt: { gte: start, lt: end } },
                     ],
                 },
                 select: {
+                    code: true,
+                    approvedAt: true,
+                    createdAt: true,
                     totalPayable: true,
                     paidAmount: true,
                     oldLines: {
@@ -1039,18 +1069,53 @@ let StockService = class StockService {
                     payments: { select: { amountLak: true, changeLak: true } },
                 },
             }),
-            this.loadProductBuybackRates(),
+            client.oldGoldTransfer.findMany({
+                where: {
+                    deletedAt: null,
+                    createdAt: { gte: start, lt: end },
+                },
+                select: {
+                    createdAt: true,
+                    fromGoldTypeId: true,
+                    toGoldTypeId: true,
+                    weightG: true,
+                    cost: true,
+                },
+            }),
+            preloadedRates ? Promise.resolve(preloadedRates) : this.loadProductBuybackRates(client),
         ]);
-        const byType = new Map();
-        const ensure = (goldTypeId) => {
-            let entry = byType.get(goldTypeId);
+        const legacyLabels = [
+            ...buybacks.map((b) => `Buyback ${b.code}`),
+            ...exchanges.map((e) => `Exchange ${e.code}`),
+        ];
+        const legacyPosted = legacyLabels.length
+            ? await client.stockOldLedger.findMany({
+                where: {
+                    deletedAt: null,
+                    typeLabel: { in: legacyLabels },
+                },
+                select: { typeLabel: true },
+            })
+            : [];
+        const legacySet = new Set(legacyPosted.map((r) => r.typeLabel));
+        const byDateAndType = new Map();
+        const ensure = (dateKey, goldTypeId) => {
+            let dayMap = byDateAndType.get(dateKey);
+            if (!dayMap) {
+                dayMap = new Map();
+                byDateAndType.set(dateKey, dayMap);
+            }
+            let entry = dayMap.get(goldTypeId);
             if (!entry) {
                 entry = { receivedG: (0, domain_1.dec)(0), receivedPaid: (0, domain_1.dec)(0), newWeightG: (0, domain_1.dec)(0), quantity: 0 };
-                byType.set(goldTypeId, entry);
+                dayMap.set(goldTypeId, entry);
             }
             return entry;
         };
         for (const buyback of buybacks) {
+            if (legacySet.has(`Buyback ${buyback.code}`))
+                continue;
+            const dateKey = this.localDateKey(buyback.confirmedAt ?? buyback.approvedAt ?? buyback.createdAt);
             const actualPaid = this.actualBuybackPaid(buyback);
             const lines = buyback.lines.length > 0
                 ? buyback.lines.map((l) => ({
@@ -1070,7 +1135,7 @@ let StockService = class StockService {
             const totalPayable = lines.reduce((sum, l) => sum.plus(l.payableAmount), (0, domain_1.dec)(0));
             const totalWeight = lines.reduce((sum, l) => sum.plus(l.weightG), (0, domain_1.dec)(0));
             for (const line of lines) {
-                const entry = ensure(line.goldTypeId);
+                const entry = ensure(dateKey, line.goldTypeId);
                 entry.receivedG = entry.receivedG.plus(line.weightG);
                 entry.quantity += line.quantity;
                 const paidShare = totalPayable.gt(0)
@@ -1082,6 +1147,9 @@ let StockService = class StockService {
             }
         }
         for (const exchange of exchanges) {
+            if (legacySet.has(`Exchange ${exchange.code}`))
+                continue;
+            const dateKey = this.localDateKey(exchange.approvedAt ?? exchange.createdAt);
             const oldTotal = exchange.oldLines.reduce((sum, l) => sum.plus(toDec(l.weightG).mul(l.quantity)), (0, domain_1.dec)(0));
             if (oldTotal.lte(0))
                 continue;
@@ -1108,82 +1176,169 @@ let StockService = class StockService {
             for (const line of exchange.oldLines) {
                 const w = toDec(line.weightG).mul(line.quantity);
                 const ratio = w.div(oldTotal);
-                const entry = ensure(line.goldTypeId);
+                const entry = ensure(dateKey, line.goldTypeId);
                 entry.receivedG = entry.receivedG.plus(w);
                 entry.quantity += line.quantity;
                 entry.newWeightG = entry.newWeightG.plus(ratio.mul(newTotal));
                 entry.receivedPaid = entry.receivedPaid.plus(ratio.mul(totalExchangeCost));
             }
         }
-        return byType;
+        for (const transfer of transfers) {
+            const dateKey = this.localDateKey(transfer.createdAt);
+            const w = toDec(transfer.weightG);
+            const cost = toDec(transfer.cost);
+            const fromEntry = ensure(dateKey, transfer.fromGoldTypeId);
+            fromEntry.receivedG = fromEntry.receivedG.minus(w);
+            fromEntry.receivedPaid = fromEntry.receivedPaid.minus(cost);
+            const toEntry = ensure(dateKey, transfer.toGoldTypeId);
+            toEntry.receivedG = toEntry.receivedG.plus(w);
+            toEntry.receivedPaid = toEntry.receivedPaid.plus(cost);
+        }
+        return byDateAndType;
     }
     /**
-     * ຄຳນວນຕົ້ນທຶນເຂົ້າສາງ ຂອງໃບມອບຄຳແບບຮອບ (ຄຳດີ / ຄຳຫຍຸບ / ແທ່ງ) ດ້ວຍສູດ:
-     *   ຕົ້ນທຶນ = (ນ້ຳໜັກ ÷ 15) × ລາຄາຊື້ຄືນ/1ບາດ (ຈາກ /admin/products)
-     * ຫາກຍັງບໍ່ໄດ້ຕັ້ງລາຄາ ຈຶ່ງໃຊ້ຕົ້ນທຶນສະເລ່ຍຂອງຍອດທີ່ຮັບມື້ນີ້ເປັນສຳຮອງ.
+     * ສະຫຼຸບຍອດຄຳເກົ່າ (ຍົກມາ + ຮັບມື້ນີ້ − ມອບເຂົ້າສາງ) ແຍກຕາມປະເພດຄຳ.
+     * ໃຊ້ຮ່ວມກັນລະຫວ່າງ `oldGoldSummary` ແລະ `buildRoundCostResolver` ເພື່ອໃຫ້
+     * ຕົ້ນທຶນຮັບມາ, ຕົ້ນທຶນມອບເຂົ້າສາງ ແລະ ຕົ້ນທຶນຄົງເຫຼືອຕົງກັນ 100%.
      */
-    async buildRoundCostResolver(excludeHandoverId) {
-        const productRates = await this.loadProductBuybackRates();
-        if (productRates.jewelry1Baht.gt(0) || productRates.bar1Baht.gt(0)) {
-            return (goldType, outWeightG) => {
-                const bahtPrice = productRates.buyback1BahtForGoldType(goldType.code);
-                if (bahtPrice.gt(0)) {
-                    return productRates.costByBahtPrice(outWeightG, goldType.code);
-                }
-                return null;
-            };
-        }
+    async computeOldGoldPoolState(client = this.prisma, excludeHandoverId) {
+        // ທຽບກັບຖັນ timestamp ຈຶ່ງໃຊ້ທ່ຽງຄືນ "ທ້ອງຖິ່ນ" — ທ່ຽງຄືນ UTC ຈະຕັດເອົາ
+        // ການຮັບຊື້ຊ່ວງ 00:00–07:00 ຂອງມື້ນີ້ໄປນັບເປັນມື້ວານ.
         const businessDate = business_day_service_1.BusinessDayService.localMidnight();
         const tomorrow = new Date(businessDate);
         tomorrow.setDate(tomorrow.getDate() + 1);
-        const [receivedByType, handovers] = await Promise.all([
-            this.loadTodayReceivedByType(),
-            this.prisma.goldHandover.findMany({
+        const todayKey = this.localDateKey(businessDate);
+        const windowStart = new Date(businessDate);
+        windowStart.setDate(windowStart.getDate() - 60);
+        const productRates = await this.loadProductBuybackRates(client);
+        const [goldTypes, receivedByDateAndType, handovers] = await Promise.all([
+            client.goldType.findMany({
+                where: { isStockType: true, deletedAt: null },
+                orderBy: { sortOrder: 'asc' },
+            }),
+            this.loadReceivedByDateAndType(windowStart, tomorrow, productRates, client),
+            // ມອບແລ້ວ = ສິ່ງທີ່ອອກຈາກມືຜູ້ປະເມີນເຂົ້າສາງ. ນັບແຖວທີ່ຍັງບໍ່ຖືກ
+            // ປະຕິເສດ: ລໍຖ້າສາງຮັບ ກໍຖືວ່າ ຄຳບໍ່ຢູ່ກັບຜູ້ປະເມີນອີກແລ້ວ.
+            client.goldHandover.findMany({
                 where: {
                     deletedAt: null,
                     status: { in: ['PENDING', 'APPROVED', 'COMPLETED'] },
-                    createdAt: { gte: businessDate, lt: tomorrow },
+                    createdAt: { gte: windowStart, lt: tomorrow },
                     ...(excludeHandoverId ? { id: { not: excludeHandoverId } } : {}),
                 },
                 select: {
+                    createdAt: true,
                     goldTypeId: true,
                     weightG: true,
+                    grossWeightG: true,
                     warehouseCost: true,
                     items: { select: { payableAmount: true } },
                 },
             }),
         ]);
-        const handedByType = new Map();
+        const goldTypeById = new Map(goldTypes.map((gt) => [gt.id, gt]));
+        const handedByDateAndType = new Map();
         for (const h of handovers) {
-            const prev = handedByType.get(h.goldTypeId) ?? { weightG: (0, domain_1.dec)(0), cost: (0, domain_1.dec)(0) };
+            const dateKey = this.localDateKey(h.createdAt);
+            const gt = goldTypeById.get(h.goldTypeId);
+            const bahtPrice = gt ? productRates.buyback1BahtForGoldType(gt.code) : (0, domain_1.dec)(0);
+            const handedOutG = toDec(h.grossWeightG ?? h.weightG);
             const hCost = h.warehouseCost !== null
                 ? toDec(h.warehouseCost)
-                : h.items.reduce((s, i) => s.plus(toDec(i.payableAmount)), (0, domain_1.dec)(0));
-            handedByType.set(h.goldTypeId, {
-                weightG: prev.weightG.plus(toDec(h.weightG)),
-                cost: prev.cost.plus(hCost),
+                : gt && gt.code !== 'BOILED' && bahtPrice.gt(0)
+                    ? productRates.costByBahtPrice(handedOutG, gt.code)
+                    : h.items.reduce((s, i) => s.plus(toDec(i.payableAmount)), (0, domain_1.dec)(0));
+            let dayMap = handedByDateAndType.get(dateKey);
+            if (!dayMap) {
+                dayMap = new Map();
+                handedByDateAndType.set(dateKey, dayMap);
+            }
+            const prev = dayMap.get(h.goldTypeId) ?? { weightG: (0, domain_1.dec)(0), paid: (0, domain_1.dec)(0) };
+            dayMap.set(h.goldTypeId, {
+                weightG: prev.weightG.plus(handedOutG),
+                paid: prev.paid.plus(hCost),
             });
         }
+        const priorDateKeys = Array.from(new Set([
+            ...receivedByDateAndType.keys(),
+            ...handedByDateAndType.keys(),
+        ]))
+            .filter((k) => k < todayKey)
+            .sort();
+        const rows = goldTypes.map((goldType) => {
+            const bahtPrice = productRates.buyback1BahtForGoldType(goldType.code);
+            // ຍົກຍອດຄົງເຫຼືອຈາກມື້ກ່ອນໜ້າ (ທີ່ຍັງບໍ່ໄດ້ມອບເຂົ້າສາງ) ມາວັນນີ້
+            let carryG = (0, domain_1.dec)(0);
+            let carryPaid = (0, domain_1.dec)(0);
+            for (const dateKey of priorDateKeys) {
+                const entry = receivedByDateAndType.get(dateKey)?.get(goldType.id);
+                const dayRecG = entry?.receivedG ?? (0, domain_1.dec)(0);
+                const dayRecPaid = entry?.receivedPaid ?? (0, domain_1.dec)(0);
+                const dayHand = handedByDateAndType.get(dateKey)?.get(goldType.id);
+                const dayHandG = dayHand?.weightG ?? (0, domain_1.dec)(0);
+                const dayHandPaid = dayHand?.paid ?? (0, domain_1.dec)(0);
+                carryG = carryG.plus(dayRecG).minus(dayHandG);
+                if (carryG.isNegative())
+                    carryG = (0, domain_1.dec)(0);
+                carryPaid = carryPaid.plus(dayRecPaid).minus(dayHandPaid);
+                if (carryPaid.isNegative())
+                    carryPaid = (0, domain_1.dec)(0);
+            }
+            const todayEntry = receivedByDateAndType.get(todayKey)?.get(goldType.id);
+            const todayReceivedG = todayEntry?.receivedG ?? (0, domain_1.dec)(0);
+            const todayReceivedPaid = todayEntry?.receivedPaid ?? (0, domain_1.dec)(0);
+            const quantity = todayEntry?.quantity ?? 0;
+            const newWeightG = todayEntry?.newWeightG ?? (0, domain_1.dec)(0);
+            const rawReceivedG = carryG.plus(todayReceivedG);
+            const receivedG = rawReceivedG.isNegative() ? (0, domain_1.dec)(0) : rawReceivedG;
+            // ຕົ້ນທຶນຮັບມາ (①) = ຕົ້ນທຶນຈ່າຍຈິງຕາມບິນ Buyback / Exchange (+ ຍອດຍົກມາ / ໂອນປະເພດ)
+            const rawReceivedPaid = carryPaid.plus(todayReceivedPaid);
+            const receivedPaid = rawReceivedPaid.isNegative() ? (0, domain_1.dec)(0) : rawReceivedPaid;
+            const todayHand = handedByDateAndType.get(todayKey)?.get(goldType.id);
+            const handedG = todayHand?.weightG ?? (0, domain_1.dec)(0);
+            const handedPaid = todayHand?.paid ?? (0, domain_1.dec)(0);
+            const remainingG = receivedG.minus(handedG);
+            const shownRemainingG = remainingG.isNegative() ? (0, domain_1.dec)(0) : remainingG;
+            const remainingPaid = receivedPaid.minus(handedPaid);
+            const shownRemainingPaid = remainingPaid.isNegative() ? (0, domain_1.dec)(0) : remainingPaid;
+            return {
+                goldType,
+                bahtPrice,
+                carryG,
+                carryPaid,
+                receivedG,
+                receivedPaid,
+                handedG,
+                handedPaid,
+                shownRemainingG,
+                shownRemainingPaid,
+                quantity,
+                newWeightG,
+            };
+        });
+        return { rows, productRates };
+    }
+    /**
+     * ຄຳນວນຕົ້ນທຶນເຂົ້າສາງ ຈາກຍອດຄົງເຫຼືອຫຼັງມອບ (ຕົ້ນທຶນຄົງເຫຼືອ ÷ ນ້ຳໜັກຄົງເຫຼືອ)
+     * ເພື່ອໃຫ້ເມື່ອມອບຄົບຍອດຄົງເຫຼືອ ຕົ້ນທຶນຄົງເຫຼືອຈະເປັນ 0 ພໍດີ ແລະ ຕົງກັບຕົ້ນທຶນຈິງທີ່ຮັບມາ.
+     */
+    async buildRoundCostResolver(excludeHandoverId, client = this.prisma) {
+        const { rows, productRates } = await this.computeOldGoldPoolState(client, excludeHandoverId);
+        const byTypeId = new Map(rows.map((r) => [r.goldType.id, r]));
         return (goldType, outWeightG) => {
-            const entry = receivedByType.get(goldType.id);
-            if (!entry)
-                return null;
-            const handed = handedByType.get(goldType.id);
-            const remainingG = entry.receivedG.minus(handed?.weightG ?? (0, domain_1.dec)(0));
-            const remainingPaid = entry.receivedPaid.minus(handed?.cost ?? (0, domain_1.dec)(0));
-            const safeRemainingPaid = remainingPaid.gt(0) ? remainingPaid : (0, domain_1.dec)(0);
-            if (remainingG.gt(0)) {
-                if (outWeightG.eq(remainingG))
-                    return safeRemainingPaid;
-                if (outWeightG.lt(remainingG)) {
-                    return outWeightG.mul(safeRemainingPaid.div(remainingG));
+            const row = byTypeId.get(goldType.id);
+            if (row) {
+                if (row.shownRemainingG.gt(0)) {
+                    if (outWeightG.gte(row.shownRemainingG))
+                        return row.shownRemainingPaid;
+                    return outWeightG.mul(row.shownRemainingPaid.div(row.shownRemainingG));
                 }
-                return safeRemainingPaid;
+                if (row.receivedG.gt(0) && row.receivedPaid.gt(0)) {
+                    return outWeightG.mul(row.receivedPaid.div(row.receivedG));
+                }
             }
-            if (entry.receivedG.gt(0)) {
-                return outWeightG.mul(entry.receivedPaid.div(entry.receivedG));
-            }
-            return null;
+            const bahtPrice = productRates.buyback1BahtForGoldType(goldType.code);
+            return bahtPrice.gt(0) ? productRates.costByBahtPrice(outWeightG, goldType.code) : null;
         };
     }
     /**
@@ -1194,73 +1349,87 @@ let StockService = class StockService {
      * ຍັງອ່ານເປັນຮອບດຽວ ຕາມແບບທີ່ລູກຄ້າໃຫ້ມາ.
      */
     async createHandoverRound(dto, user, shiftId) {
-        const lines = dto.lines ?? [];
+        const day = await this.businessDay.current();
+        return this.prisma.$transaction((tx) => this.createHandoverRoundInTx(tx, { lines: dto.lines ?? [], note: dto.note ?? null }, user, shiftId, day.id));
+    }
+    /**
+     * ມອບຄຳເປັນ "ຮອບ" ພາຍໃນ transaction (ໃຊ້ຮ່ວມກັນລະຫວ່າງໜ້າ "ຄຳເກົ່າ" ແລະ "ປິດກະ").
+     */
+    async createHandoverRoundInTx(tx, input, user, shiftId, businessDayId) {
+        const lines = input.lines;
         const ids = lines.map((l) => l.goldTypeId);
+        if (ids.length === 0) {
+            throw new common_1.BadRequestException('ຕ້ອງເລືອກປະເພດຄຳຢ່າງໜ້ອຍ 1 ປະເພດ');
+        }
         if (new Set(ids).size !== ids.length) {
             throw new common_1.BadRequestException('ປະເພດຄຳຊ້ຳກັນໃນຮອບດຽວບໍ່ໄດ້');
         }
-        const goldTypes = await this.prisma.goldType.findMany({
+        const goldTypes = await tx.goldType.findMany({
             where: { id: { in: ids }, deletedAt: null },
         });
         if (goldTypes.length !== new Set(ids).size) {
             throw new common_1.NotFoundException('ບໍ່ພົບປະເພດຄຳທີ່ເລືອກ');
         }
         const byId = new Map(goldTypes.map((t) => [t.id, t]));
-        const costFor = await this.buildRoundCostResolver();
+        const costFor = await this.buildRoundCostResolver(undefined, tx);
         const prepared = lines.map((line) => {
             const goldType = byId.get(line.goldTypeId);
             return this.parseHandoverRoundLine(goldType, line, costFor);
         });
-        const day = await this.businessDay.current();
-        const created = await this.prisma.$transaction(async (tx) => {
-            const last = await tx.goldHandover.aggregate({
-                where: { businessDayId: day.id, roundNo: { not: null } },
-                _max: { roundNo: true },
-            });
-            const roundNo = (last._max.roundNo ?? 0) + 1;
-            const rows = [];
-            for (const line of prepared) {
-                rows.push(await tx.goldHandover.create({
-                    data: {
-                        code: await this.nextCode(tx, 'HO'),
-                        shiftId,
-                        businessDayId: day.id,
-                        goldTypeId: line.goldType.id,
-                        roundNo,
-                        weightG: D(line.out),
-                        grossWeightG: D(line.out),
-                        pureWeightG: line.pure ? D(line.pure) : null,
-                        glassWeightG: line.glass ? D(line.glass) : null,
-                        shortfallG: line.shortfall ? D(line.shortfall) : null,
-                        warehouseCost: line.cost ? D(line.cost) : null,
-                        note: dto.note ?? null,
-                        status: 'PENDING',
-                        createdById: user.id,
-                    },
-                    include: { items: true, goldType: true },
-                }));
-            }
-            return rows;
+        const last = await tx.goldHandover.aggregate({
+            where: { businessDayId, roundNo: { not: null } },
+            _max: { roundNo: true },
         });
-        const totalG = prepared.reduce((sum, l) => sum.plus(l.out), (0, domain_1.dec)(0));
+        const roundNo = (last._max.roundNo ?? 0) + 1;
+        const rows = [];
+        for (const line of prepared) {
+            rows.push(await tx.goldHandover.create({
+                data: {
+                    code: await this.nextCode(tx, 'HO'),
+                    shiftId,
+                    businessDayId,
+                    goldTypeId: line.goldType.id,
+                    roundNo,
+                    weightG: D(line.stockIn),
+                    grossWeightG: D(line.out),
+                    pureWeightG: line.pure ? D(line.pure) : null,
+                    glassWeightG: line.glass ? D(line.glass) : null,
+                    shortfallG: line.shortfall ? D(line.shortfall) : null,
+                    warehouseCost: line.cost ? D(line.cost) : null,
+                    note: input.note?.trim() || null,
+                    status: 'PENDING',
+                    createdById: user.id,
+                },
+                include: { items: true, goldType: true },
+            }));
+        }
+        const totalG = prepared.reduce((sum, l) => sum.plus(l.stockIn), (0, domain_1.dec)(0));
         await this.notifications.notify({
             kind: 'GOLD_HANDOVER',
             recipientRole: 'WAREHOUSE',
             title: 'ມີການມອບຄຳລະຫວ່າງມື້',
-            body: `ຮອບທີ ${created[0].roundNo} — ${prepared.map((l) => l.goldType.nameLo).join(', ')} — ${totalG.toFixed()} g`,
+            body: `ຮອບທີ ${rows[0].roundNo} — ${prepared.map((l) => l.goldType.nameLo).join(', ')} — ${totalG.toFixed()} g`,
             refType: 'GoldHandover',
-            refId: created[0].id,
-        });
-        return { roundNo: created[0].roundNo, rows: created };
+            refId: rows[0].id,
+        }, tx);
+        return { roundNo: rows[0].roundNo, rows };
     }
     /**
-     * Warehouse approves; Exchange old gold waits for Payment handover and enters
-     * Stock (OLD) here (Buyback already posts on confirm, so only unposted
-     * Exchange old gold is added to avoid double-counting).
+     * Warehouse approves Payment's handover; Buyback and Exchange old gold enter
+     * Stock (OLD) here (skipping any legacy rows that were already posted
+     * directly to StockOldLedger before handover-based posting).
      */
     async reviewHandover(id, dto, user) {
         const handover = await this.prisma.goldHandover.findFirst({
             where: { id, deletedAt: null },
+            include: {
+                goldType: true,
+                items: {
+                    include: {
+                        buyback: { select: { code: true } },
+                    },
+                },
+            },
         });
         if (!handover)
             throw new common_1.NotFoundException('ບໍ່ພົບລາຍການມອບຄຳ');
@@ -1291,7 +1460,7 @@ let StockService = class StockService {
                 throw new common_1.BadRequestException('ສະຖານະລາຍການມີການປ່ຽນແປງແລ້ວ — ກະລຸນາໂຫຼດຄືນ');
             }
             if (dto.decision === 'APPROVED') {
-                await this.postExchangeHandoverOldGold(tx, handover, day.id, user.id);
+                await this.postHandoverOldGold(tx, handover, day.id, user.id);
             }
             const updated = await tx.goldHandover.findUniqueOrThrow({ where: { id } });
             await this.audit.record({
@@ -1314,47 +1483,184 @@ let StockService = class StockService {
         });
     }
     /**
-     * Post unposted Exchange old gold for `handover.goldTypeId` into Stock (OLD)
+     * Post unposted Buyback + Exchange old gold for `handover` into Stock (OLD)
      * when Warehouse approves Payment's handover.
      */
-    async postExchangeHandoverOldGold(tx, handover, businessDayId, actorId) {
-        const exchangeRows = await tx.goldExchange.findMany({
-            where: {
-                deletedAt: null,
-                status: { in: ['APPROVED', 'COMPLETED'] },
-                oldLines: { some: { goldTypeId: handover.goldTypeId } },
-            },
-            select: {
-                code: true,
-                oldLines: {
-                    where: { goldTypeId: handover.goldTypeId },
-                    select: { weightG: true, quantity: true, shopBuybackPrice: true },
+    async postHandoverOldGold(tx, handover, businessDayId, actorId) {
+        // 1. Boiled gold handover (BOILED): items link directly to each Buyback record.
+        if (handover.goldType.code === 'BOILED' || handover.items.length > 0) {
+            if (handover.items.length === 0)
+                return;
+            const buybackLabels = handover.items.map((item) => `Buyback ${item.buyback.code}`);
+            const legacyPosted = await tx.stockOldLedger.findMany({
+                where: {
+                    goldTypeId: handover.goldTypeId,
+                    deletedAt: null,
+                    typeLabel: { in: buybackLabels },
                 },
-            },
-        });
-        if (exchangeRows.length === 0)
-            return;
-        const exchangeLabels = exchangeRows.map((e) => `Exchange ${e.code}`);
-        const legacyPosted = await tx.stockOldLedger.findMany({
-            where: {
+                select: { typeLabel: true },
+            });
+            const legacySet = new Set(legacyPosted.map((r) => r.typeLabel));
+            let postWeight = (0, domain_1.dec)(0);
+            let postCost = (0, domain_1.dec)(0);
+            for (const item of handover.items) {
+                if (legacySet.has(`Buyback ${item.buyback.code}`))
+                    continue;
+                postWeight = postWeight.plus(toDec(item.weightG));
+                postCost = postCost.plus(toDec(item.payableAmount));
+            }
+            if (postWeight.lte(0))
+                return;
+            await this.stockLedger.postOld(tx, {
                 goldTypeId: handover.goldTypeId,
-                deletedAt: null,
-                typeLabel: { in: exchangeLabels },
-            },
-            select: { typeLabel: true },
-        });
+                businessDayId,
+                goldInG: postWeight,
+                priceIn: postCost,
+                partnerLabel: 'Cashier',
+                typeLabel: `Handover ${handover.code}`,
+                createdById: actorId,
+            });
+            return;
+        }
+        // 2. Round handover (GOOD / HUMP / BAR): aggregate all unposted Buyback + Exchange
+        //    old gold (plus/minus OldGoldTransfer) for this gold type, minus what earlier Handovers already posted.
+        const [buybackRows, exchangeRows, transferRows] = await Promise.all([
+            tx.buyback.findMany({
+                where: {
+                    deletedAt: null,
+                    status: 'COMPLETED',
+                    OR: [
+                        { goldTypeId: handover.goldTypeId },
+                        { lines: { some: { goldTypeId: handover.goldTypeId } } },
+                    ],
+                },
+                select: {
+                    code: true,
+                    goldTypeId: true,
+                    weightG: true,
+                    quantity: true,
+                    goldPercent: true,
+                    payableAmount: true,
+                    paidAmount: true,
+                    payments: { select: { amountLak: true, changeLak: true } },
+                    lines: {
+                        select: {
+                            goldTypeId: true,
+                            weightG: true,
+                            quantity: true,
+                            goldPercent: true,
+                            payableAmount: true,
+                        },
+                    },
+                },
+            }),
+            tx.goldExchange.findMany({
+                where: {
+                    deletedAt: null,
+                    status: { in: ['APPROVED', 'COMPLETED'] },
+                    oldLines: { some: { goldTypeId: handover.goldTypeId } },
+                },
+                select: {
+                    code: true,
+                    oldLines: {
+                        where: { goldTypeId: handover.goldTypeId },
+                        select: { weightG: true, quantity: true, shopBuybackPrice: true },
+                    },
+                },
+            }),
+            tx.oldGoldTransfer.findMany({
+                where: {
+                    deletedAt: null,
+                    OR: [
+                        { fromGoldTypeId: handover.goldTypeId },
+                        { toGoldTypeId: handover.goldTypeId },
+                    ],
+                },
+                select: {
+                    fromGoldTypeId: true,
+                    toGoldTypeId: true,
+                    weightG: true,
+                    cost: true,
+                },
+            }),
+        ]);
+        if (buybackRows.length === 0 && exchangeRows.length === 0 && transferRows.length === 0)
+            return;
+        const legacyLabels = [
+            ...buybackRows.map((b) => `Buyback ${b.code}`),
+            ...exchangeRows.map((e) => `Exchange ${e.code}`),
+        ];
+        const legacyPosted = legacyLabels.length
+            ? await tx.stockOldLedger.findMany({
+                where: {
+                    goldTypeId: handover.goldTypeId,
+                    deletedAt: null,
+                    typeLabel: { in: legacyLabels },
+                },
+                select: { typeLabel: true },
+            })
+            : [];
         const legacySet = new Set(legacyPosted.map((r) => r.typeLabel));
-        let unhandedExchangeWeight = (0, domain_1.dec)(0);
-        let unhandedExchangeCost = (0, domain_1.dec)(0);
-        for (const ex of exchangeRows) {
-            if (legacySet.has(`Exchange ${ex.code}`))
+        let totalLegacyWeight = (0, domain_1.dec)(0);
+        let unhandedSourceWeight = (0, domain_1.dec)(0);
+        let unhandedSourceCost = (0, domain_1.dec)(0);
+        for (const b of buybackRows) {
+            const share = this.boiledShareOfBuyback(b, handover.goldTypeId);
+            if (legacySet.has(`Buyback ${b.code}`)) {
+                totalLegacyWeight = totalLegacyWeight.plus(share.weightG);
                 continue;
+            }
+            unhandedSourceWeight = unhandedSourceWeight.plus(share.weightG);
+            unhandedSourceCost = unhandedSourceCost.plus(share.payableAmount);
+        }
+        for (const ex of exchangeRows) {
+            const exWeight = ex.oldLines.reduce((sum, line) => sum.plus(toDec(line.weightG).mul(line.quantity)), (0, domain_1.dec)(0));
+            if (legacySet.has(`Exchange ${ex.code}`)) {
+                totalLegacyWeight = totalLegacyWeight.plus(exWeight);
+                continue;
+            }
+            unhandedSourceWeight = unhandedSourceWeight.plus(exWeight);
             for (const line of ex.oldLines) {
-                unhandedExchangeWeight = unhandedExchangeWeight.plus(toDec(line.weightG).mul(line.quantity));
-                unhandedExchangeCost = unhandedExchangeCost.plus(toDec(line.shopBuybackPrice));
+                unhandedSourceCost = unhandedSourceCost.plus(toDec(line.shopBuybackPrice));
             }
         }
-        if (unhandedExchangeWeight.lte(0))
+        for (const tf of transferRows) {
+            const w = toDec(tf.weightG);
+            const c = toDec(tf.cost);
+            if (tf.toGoldTypeId === handover.goldTypeId) {
+                unhandedSourceWeight = unhandedSourceWeight.plus(w);
+                unhandedSourceCost = unhandedSourceCost.plus(c);
+            }
+            if (tf.fromGoldTypeId === handover.goldTypeId) {
+                unhandedSourceWeight = unhandedSourceWeight.minus(w);
+                unhandedSourceCost = unhandedSourceCost.minus(c);
+            }
+        }
+        // ນ້ຳໜັກຕົວຈິງທີ່ເຂົ້າ Stock (OLD): ຄຳດີ/ຄຳຫຍຸບ = ເນື້ອລ້ວນ + ມີແກ້ວ (ຫຼາຍກວ່ານ້ຳໜັກອອກໄດ້, ນ້ອຍກວ່າບໍ່ໄດ້);
+        // ຄຳແທ່ງ = ນ້ຳໜັກອອກ.
+        const outWeight = toDec(handover.grossWeightG ?? handover.weightG);
+        const stockInWeight = handover.pureWeightG !== null && handover.glassWeightG !== null
+            ? toDec(handover.pureWeightG).plus(toDec(handover.glassWeightG))
+            : toDec(handover.weightG);
+        let skippedLegacy = (0, domain_1.dec)(0);
+        if (totalLegacyWeight.gt(0)) {
+            const previousHandovers = await tx.goldHandover.findMany({
+                where: {
+                    id: { not: handover.id },
+                    goldTypeId: handover.goldTypeId,
+                    deletedAt: null,
+                    status: { in: ['APPROVED', 'COMPLETED'] },
+                },
+                select: { weightG: true, grossWeightG: true },
+            });
+            const totalPreviousHandedOut = previousHandovers.reduce((sum, h) => sum.plus(toDec(h.grossWeightG ?? h.weightG)), (0, domain_1.dec)(0));
+            const remainingLegacyWeight = totalLegacyWeight.minus(totalPreviousHandedOut);
+            if (remainingLegacyWeight.gt(0)) {
+                skippedLegacy = outWeight.lt(remainingLegacyWeight) ? outWeight : remainingLegacyWeight;
+            }
+        }
+        const postWeight = stockInWeight.minus(skippedLegacy);
+        if (postWeight.lte(0))
             return;
         const handoverPostedAgg = await tx.stockOldLedger.aggregate({
             where: {
@@ -1362,22 +1668,23 @@ let StockService = class StockService {
                 deletedAt: null,
                 typeLabel: { startsWith: 'Handover ' },
             },
-            _sum: { goldInG: true, priceIn: true },
+            _sum: { priceIn: true },
         });
-        const remainingExchangeWeight = unhandedExchangeWeight.minus(toDec(handoverPostedAgg._sum.goldInG));
-        if (remainingExchangeWeight.lte(0))
-            return;
-        const remainingExchangeCost = unhandedExchangeCost.minus(toDec(handoverPostedAgg._sum.priceIn));
-        const handoverWeight = toDec(handover.weightG);
-        const postWeight = handoverWeight.lt(remainingExchangeWeight)
-            ? handoverWeight
-            : remainingExchangeWeight;
-        if (postWeight.lte(0))
-            return;
-        const safeRemainingCost = remainingExchangeCost.gt(0) ? remainingExchangeCost : (0, domain_1.dec)(0);
-        const postCost = postWeight.gte(remainingExchangeWeight)
-            ? safeRemainingCost
-            : safeRemainingCost.mul(postWeight).div(remainingExchangeWeight);
+        const remainingSourceCost = unhandedSourceCost.minus(toDec(handoverPostedAgg._sum.priceIn));
+        const warehouseCost = handover.warehouseCost !== null ? toDec(handover.warehouseCost) : (0, domain_1.dec)(0);
+        const postCost = warehouseCost.gt(0)
+            ? skippedLegacy.gt(0) && outWeight.gt(0)
+                ? warehouseCost.mul(outWeight.minus(skippedLegacy)).div(outWeight)
+                : warehouseCost
+            : (() => {
+                const safeRemainingCost = remainingSourceCost.gt(0) ? remainingSourceCost : (0, domain_1.dec)(0);
+                if (unhandedSourceWeight.lte(0))
+                    return (0, domain_1.dec)(0);
+                const ratioWeight = outWeight.minus(skippedLegacy);
+                return ratioWeight.gte(unhandedSourceWeight)
+                    ? safeRemainingCost
+                    : safeRemainingCost.mul(ratioWeight).div(unhandedSourceWeight);
+            })();
         await this.stockLedger.postOld(tx, {
             goldTypeId: handover.goldTypeId,
             businessDayId,
@@ -1395,7 +1702,17 @@ let StockService = class StockService {
     async listMovements(scope, status) {
         const rows = await this.prisma.stockMovement.findMany({
             where: { deletedAt: null, ...(scope ? { scope } : {}), ...(status ? { status } : {}) },
-            include: { lines: true, partner: true, cabinet: true },
+            include: {
+                lines: {
+                    include: {
+                        goldSku: { select: { id: true, fullSkuName: true, weightG: true } },
+                        goldType: { select: { id: true, nameLo: true } },
+                        goldItem: { select: { id: true, nameLo: true } },
+                    },
+                },
+                partner: true,
+                cabinet: true,
+            },
             orderBy: { createdAt: 'desc' },
             take: 200,
         });
@@ -1515,7 +1832,10 @@ let StockService = class StockService {
         const day = await this.businessDay.current();
         await this.ensureOldTypeBalancesForDay(day.id);
         return this.prisma.stockOldTypeBalance.findMany({
-            where: { businessDayId: day.id },
+            where: {
+                businessDayId: day.id,
+                goldType: { isStockType: true, deletedAt: null, isActive: true },
+            },
             include: { goldType: true },
             orderBy: { goldType: { sortOrder: 'asc' } },
         });
@@ -1593,7 +1913,7 @@ let StockService = class StockService {
     }
     async ensureOldTypeBalancesForDay(businessDayId) {
         const activeTypes = await this.prisma.goldType.findMany({
-            where: { deletedAt: null, isActive: true },
+            where: { deletedAt: null, isActive: true, isStockType: true },
         });
         if (activeTypes.length === 0)
             return;
@@ -1655,106 +1975,419 @@ let StockService = class StockService {
     /**
      * TOR §4.2 — ສະຫຼຸບປະເພດຄຳ for the day.
      *
-     * Groups the day's completed buybacks by ປະເພດຄຳ and applies the §4.2
-     * averages. The ຄຳດີ/ຫຍຸບ/ແທ່ງ divisor is (old weight − new weight), which
-     * is zero whenever an exchange balances — so `goldTypeAverage` returns null
-     * with a Lao reason rather than Infinity, and the UI renders "—".
+     * ຍອດຄົງເຫຼືອຈາກມື້ກ່ອນໜ້າທີ່ຍັງບໍ່ໄດ້ມອບເຂົ້າສາງ ຈະຖືກຍົກມາໃສ່ຍອດຮັບຂອງມື້ນີ້ໂດຍອັດຕະໂນມັດ.
      */
-    async oldGoldSummary() {
-        // ທຽບກັບຖັນ timestamp ຈຶ່ງໃຊ້ທ່ຽງຄືນ "ທ້ອງຖິ່ນ" — ທ່ຽງຄືນ UTC ຈະຕັດເອົາ
-        // ການຮັບຊື້ຊ່ວງ 00:00–07:00 ຂອງມື້ນີ້ໄປນັບເປັນມື້ວານ.
-        const businessDate = business_day_service_1.BusinessDayService.localMidnight();
-        const tomorrow = new Date(businessDate);
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        const [goldTypes, receivedByType, handovers, productRates] = await Promise.all([
-            this.prisma.goldType.findMany({
-                where: { isStockType: true, deletedAt: null },
-                orderBy: { sortOrder: 'asc' },
-            }),
-            this.loadTodayReceivedByType(),
-            // ມອບແລ້ວ = ສິ່ງທີ່ອອກຈາກມືຜູ້ປະເມີນເຂົ້າສາງ. ນັບແຖວທີ່ຍັງບໍ່ຖືກ
-            // ປະຕິເສດ: ລໍຖ້າສາງຮັບ ກໍຖືວ່າ ຄຳບໍ່ຢູ່ກັບຜູ້ປະເມີນອີກແລ້ວ.
-            this.prisma.goldHandover.findMany({
-                where: {
-                    deletedAt: null,
-                    status: { in: ['PENDING', 'APPROVED', 'COMPLETED'] },
-                    createdAt: { gte: businessDate, lt: tomorrow },
-                },
-                select: {
-                    goldTypeId: true,
-                    weightG: true,
-                    warehouseCost: true,
-                    items: { select: { payableAmount: true } },
-                },
-            }),
-            this.loadProductBuybackRates(),
-        ]);
-        return goldTypes.map((goldType) => {
-            const entry = receivedByType.get(goldType.id);
-            const receivedG = entry?.receivedG ?? (0, domain_1.dec)(0);
-            const quantity = entry?.quantity ?? 0;
-            const newWeightG = entry?.newWeightG ?? (0, domain_1.dec)(0);
-            const bahtPrice = productRates.buyback1BahtForGoldType(goldType.code);
-            // ຄຳດີ / ຄຳຫຍຸບ / ຄຳແທ່ງ: ຕົ້ນທຶນ = (ນ້ຳໜັກ ÷ 15) × ລາຄາຊື້ຄືນ/1ບາດ ຈາກ /admin/products.
-            // ຄຳຕົ້ມ: ໃຊ້ຍອດທີ່ຈ່າຍຈິງຕາມ %ຄຳ ຂອງແຕ່ລະລາຍການ.
-            const receivedPaid = goldType.code !== 'BOILED' && bahtPrice.gt(0)
-                ? productRates.costByBahtPrice(receivedG, goldType.code)
-                : (entry?.receivedPaid ?? (0, domain_1.dec)(0));
-            // ມອບແລ້ວ ຂອງປະເພດຄຳນີ້ — ແລະ ສຳລັບ ຄຳຕົ້ມ ຍັງຮູ້ວ່າເງິນເທົ່າໃດອອກໄປ
-            // ພ້ອມກັບລາຍການນັ້ນ, ເພາະມອບເປັນລາຍການ ບໍ່ແມ່ນເປັນນ້ຳໜັກກ້ອນ.
-            const mine = handovers.filter((h) => h.goldTypeId === goldType.id);
-            const handedG = mine.reduce((sum, h) => sum.plus(toDec(h.weightG)), (0, domain_1.dec)(0));
-            const handedPaid = mine.reduce((sum, h) => sum.plus(h.warehouseCost !== null
-                ? toDec(h.warehouseCost)
-                : goldType.code !== 'BOILED' && bahtPrice.gt(0)
-                    ? productRates.costByBahtPrice(toDec(h.weightG), goldType.code)
-                    : h.items.reduce((s, i) => s.plus(toDec(i.payableAmount)), (0, domain_1.dec)(0))), (0, domain_1.dec)(0));
-            /*
-             * ຄົງເຫຼືອ = ຮັບຈາກຜູ້ປະເມີນ − ມອບເຂົ້າສາງ (TOR §4.2).
-             *
-             * ບໍ່ປ່ອຍໃຫ້ຕິດລົບ: ການຊັ່ງຄືນຢູ່ສາງບາງຄັ້ງໄດ້ຫຼາຍກວ່າທີ່ຮັບມາໃນມື້
-             * (ຄຳຕົກມາຈາກມື້ກ່ອນ) — ສະແດງ 0 ແລ້ວໃຫ້ຜູ້ໃຊ້ເຫັນທັງສອງຕົວເລກ ດີກວ່າ
-             * ສະແດງຍອດຕິດລົບທີ່ອ່ານຜິດໄດ້ງ່າຍ.
-             */
-            const remainingG = receivedG.minus(handedG);
-            const shownRemainingG = remainingG.isNegative() ? (0, domain_1.dec)(0) : remainingG;
-            /*
-             * ຕົ້ນທຶນຄົງເຫຼືອ = ຕົ້ນທຶນ (①) − ຕົ້ນທຶນເຂົ້າສາງ.
-             * ບໍ່ປ່ອຍໃຫ້ຕິດລົບເມື່ອມອບຄຳຕົກຄ້າງຈາກມື້ກ່ອນ.
-             */
-            const remainingPaid = receivedPaid.minus(handedPaid);
-            const shownRemainingPaid = remainingPaid.isNegative() ? (0, domain_1.dec)(0) : remainingPaid;
-            const receivedAverage = (0, domain_1.goldTypeAverage)(receivedPaid, receivedG, (0, domain_1.dec)(0), true);
-            const average = (0, domain_1.goldTypeAverage)(shownRemainingPaid, shownRemainingG, (0, domain_1.dec)(0), true);
+    async oldGoldSummary(client = this.prisma) {
+        const { rows, productRates } = await this.computeOldGoldPoolState(client);
+        return rows.map((r) => {
+            const receivedAverage = (0, domain_1.goldTypeAverage)(r.receivedPaid, r.receivedG, (0, domain_1.dec)(0), true);
+            const average = (0, domain_1.goldTypeAverage)(r.shownRemainingPaid, r.shownRemainingG, (0, domain_1.dec)(0), true);
             return {
-                goldTypeId: goldType.id,
-                goldTypeCode: goldType.code,
-                goldTypeNameLo: goldType.nameLo,
-                /** ຕາຕະລາງ 1 — ຮັບມາຈາກຜູ້ປະເມີນ (ກ່ອນມອບເຂົ້າສາງ). */
-                receivedG: receivedG.toFixed(),
-                receivedBahtWeight: (0, domain_1.gramsToBaht)(receivedG).toFixed(),
-                receivedPaid: receivedPaid.toFixed(),
+                goldTypeId: r.goldType.id,
+                goldTypeCode: r.goldType.code,
+                goldTypeNameLo: r.goldType.nameLo,
+                /** ຕາຕະລາງ 1 — ຮັບມາຈາກຜູ້ປະເມີນ (ລວມຍອດຍົກມາຈາກມື້ກ່ອນ). */
+                carriedInG: r.carryG.toFixed(),
+                carriedInPaid: r.carryPaid.toFixed(),
+                receivedG: r.receivedG.toFixed(),
+                receivedBahtWeight: (0, domain_1.gramsToBaht)(r.receivedG).toFixed(),
+                receivedPaid: r.receivedPaid.toFixed(),
                 receivedAveragePerGram: receivedAverage.perGram ? receivedAverage.perGram.toFixed() : null,
                 receivedAveragePerBaht: receivedAverage.perBaht ? receivedAverage.perBaht.toFixed() : null,
                 receivedAverageMessageLo: receivedAverage.messageLo,
                 /** ຕາຕະລາງ 2 — ຫຼັງສົ່ງມອບເຂົ້າສາງແລ້ວ. */
-                handedG: handedG.toFixed(),
-                handedPaid: handedPaid.toFixed(),
-                weightG: shownRemainingG.toFixed(),
-                bahtWeight: (0, domain_1.gramsToBaht)(shownRemainingG).toFixed(),
-                totalPaid: shownRemainingPaid.toFixed(),
+                handedG: r.handedG.toFixed(),
+                handedPaid: r.handedPaid.toFixed(),
+                weightG: r.shownRemainingG.toFixed(),
+                bahtWeight: (0, domain_1.gramsToBaht)(r.shownRemainingG).toFixed(),
+                totalPaid: r.shownRemainingPaid.toFixed(),
                 averagePerGram: average.perGram ? average.perGram.toFixed() : null,
                 averagePerBaht: average.perBaht ? average.perBaht.toFixed() : null,
                 averageMessageLo: average.messageLo,
-                quantity,
+                quantity: r.quantity,
                 /** ນ້ຳໜັກຄຳໃໝ່ທີ່ຈ່າຍອອກໃນການປ່ຽນ — ໄວ້ໃຫ້ລາຍງານອື່ນໃຊ້. */
-                newWeightG: newWeightG.toFixed(),
+                newWeightG: r.newWeightG.toFixed(),
                 /** ລາຄາຊື້ຄືນ 1 ບາດ ຈາກ /admin/products. */
-                productBuyback1Baht: bahtPrice.toFixed(),
+                productBuyback1Baht: r.bahtPrice.toFixed(),
                 /** ລາຄາຊື້ຄືນ/g ຈາກ /admin/products (ລາຄາຊື້ຄືນ 1 ບາດ ÷ 15). */
-                productBuybackPerGram: productRates.perGramForGoldType(goldType.code).toFixed(),
+                productBuybackPerGram: productRates.perGramForGoldType(r.goldType.code).toFixed(),
             };
         });
+    }
+    /**
+     * ປ່ຽນປະເພດຄຳເກົ່າລະຫວ່າງປະເພດ (ເຊັ່ນ: ຄຳດີ → ຄຳຫຍຸບ) ໃນໜ້າ "ຄຳເກົ່າທັງໝົດ".
+     *
+     * ປ້ອງກັນນ້ຳໜັກຕິດລົບດ້ວຍການ lock ແຖວປະເພດຄຳໃນ transaction ແລະ ກວດສອບ
+     * ນ້ຳໜັກຄົງເຫຼືອຫຼັງຫັກການມອບຄຳເຂົ້າສາງທຸກຄັ້ງກ່ອນບັນທຶກ.
+     */
+    async transferOldGold(dto, user, shiftId) {
+        if (dto.fromGoldTypeId === dto.toGoldTypeId) {
+            throw new common_1.BadRequestException('ປະເພດຄຳຕົ້ນທາງ ແລະ ປາຍທາງຕ້ອງຕ່າງກັນ');
+        }
+        const weight = (0, domain_1.dec)(dto.weightG);
+        if (!weight.isFinite() || weight.lte(0)) {
+            throw new common_1.BadRequestException('ນ້ຳໜັກທີ່ຕ້ອງການປ່ຽນຕ້ອງຫຼາຍກວ່າ 0');
+        }
+        const goldTypes = await this.prisma.goldType.findMany({
+            where: {
+                id: { in: [dto.fromGoldTypeId, dto.toGoldTypeId] },
+                isStockType: true,
+                deletedAt: null,
+            },
+        });
+        const byId = new Map(goldTypes.map((t) => [t.id, t]));
+        const fromType = byId.get(dto.fromGoldTypeId);
+        const toType = byId.get(dto.toGoldTypeId);
+        if (!fromType || !toType) {
+            throw new common_1.NotFoundException('ບໍ່ພົບປະເພດຄຳທີ່ເລືອກ');
+        }
+        if (fromType.code === 'BOILED' || toType.code === 'BOILED') {
+            throw new common_1.BadRequestException('ຄຳຕົ້ມ ບໍ່ສາມາດໂອນປ່ຽນປະເພດໄດ້');
+        }
+        const day = await this.businessDay.current();
+        return this.prisma.$transaction(async (tx) => {
+            const lockIds = [fromType.id, toType.id].sort();
+            await tx.$queryRaw `SELECT id FROM gold_types WHERE id IN (${client_1.Prisma.join(lockIds)}) FOR UPDATE`;
+            const summary = await this.oldGoldSummary(tx);
+            const fromSummary = summary.find((r) => r.goldTypeId === fromType.id);
+            const available = fromSummary ? (0, domain_1.dec)(fromSummary.weightG) : (0, domain_1.dec)(0);
+            if (available.lte(0)) {
+                throw new common_1.BadRequestException(`ບໍ່ມີຍອດ ${fromType.nameLo} ຄົງເຫຼືອໃຫ້ປ່ຽນປະເພດ (ຄົງເຫຼືອ 0 g)`);
+            }
+            if (weight.gt(available)) {
+                throw new common_1.BadRequestException(`ນ້ຳໜັກ ${fromType.nameLo} ຄົງເຫຼືອບໍ່ພໍ (ຄົງເຫຼືອ ${available.toFixed()} g, ຕ້ອງການປ່ຽນ ${weight.toFixed()} g)`);
+            }
+            const avgPerG = fromSummary?.averagePerGram
+                ? (0, domain_1.dec)(fromSummary.averagePerGram)
+                : fromSummary?.receivedAveragePerGram
+                    ? (0, domain_1.dec)(fromSummary.receivedAveragePerGram)
+                    : (0, domain_1.dec)(fromSummary?.productBuybackPerGram ?? 0);
+            const transferCost = fromSummary && weight.eq(available)
+                ? (0, domain_1.dec)(fromSummary.totalPaid)
+                : weight.mul(avgPerG);
+            const transfer = await tx.oldGoldTransfer.create({
+                data: {
+                    code: await this.nextCode(tx, 'TF'),
+                    shiftId,
+                    businessDayId: day.id,
+                    fromGoldTypeId: fromType.id,
+                    toGoldTypeId: toType.id,
+                    weightG: D(weight),
+                    cost: D(transferCost),
+                    note: dto.note?.trim() || null,
+                    createdById: user.id,
+                },
+                include: {
+                    fromGoldType: { select: { id: true, code: true, nameLo: true } },
+                    toGoldType: { select: { id: true, code: true, nameLo: true } },
+                },
+            });
+            await this.audit.record({
+                actorId: user.id,
+                action: 'CREATE',
+                entity: 'OldGoldTransfer',
+                entityId: transfer.id,
+                after: {
+                    code: transfer.code,
+                    from: fromType.code,
+                    to: toType.code,
+                    weightG: weight.toFixed(),
+                },
+                summary: `ປ່ຽນປະເພດຄຳເກົ່າ ${fromType.nameLo} → ${toType.nameLo} ${weight.toFixed()} g (${transfer.code})`,
+            }, tx);
+            const [enriched] = await this.audit.withCreatorNames([transfer]);
+            return enriched;
+        });
+    }
+    /** ປະຫວັດການປ່ຽນປະເພດຄຳເກົ່າ — ຄ່າເລີ່ມຕົ້ນ = ມື້ນີ້, ກວ້າງອອກໄດ້ຕາມສິດ. */
+    async listOldGoldTransfers(query, user) {
+        const range = this.range.resolve(query, user);
+        const q = query.q?.trim();
+        const where = {
+            deletedAt: null,
+            createdAt: history_range_service_1.HistoryRangeService.window(range),
+            ...(query.goldTypeId
+                ? { OR: [{ fromGoldTypeId: query.goldTypeId }, { toGoldTypeId: query.goldTypeId }] }
+                : {}),
+            ...(q
+                ? {
+                    OR: [
+                        { code: { contains: q, mode: 'insensitive' } },
+                        { note: { contains: q, mode: 'insensitive' } },
+                        { fromGoldType: { nameLo: { contains: q, mode: 'insensitive' } } },
+                        { toGoldType: { nameLo: { contains: q, mode: 'insensitive' } } },
+                    ],
+                }
+                : {}),
+        };
+        const [rows, total] = await this.prisma.$transaction([
+            this.prisma.oldGoldTransfer.findMany({
+                where,
+                include: {
+                    fromGoldType: { select: { id: true, code: true, nameLo: true } },
+                    toGoldType: { select: { id: true, code: true, nameLo: true } },
+                },
+                orderBy: { createdAt: 'desc' },
+                skip: range.skip,
+                take: range.take,
+            }),
+            this.prisma.oldGoldTransfer.count({ where }),
+        ]);
+        return this.range.page(await this.audit.withCreatorNames(rows), total, range);
+    }
+    /**
+     * ປະຫວັດການຮັບເຂົ້າຄຳເກົ່າທີ່ຮັບຈາກ Buyback ແລະ ປ່ຽນເປັນເງິນ (Exchange)
+     * ສຳລັບໜ້າ "ຄຳເກົ່າທັງໝົດ" (payment/old-gold).
+     */
+    async oldGoldReceivedHistory(query, user) {
+        const range = this.range.resolve(query, user);
+        const timeWin = this.range.resolveTimeWindow(range, query);
+        const window = timeWin ?? history_range_service_1.HistoryRangeService.window(range);
+        const q = query.search?.trim();
+        const matchedUserIds = q
+            ? (await this.prisma.user.findMany({
+                where: { fullName: { contains: q, mode: 'insensitive' } },
+                select: { id: true },
+            })).map((u) => u.id)
+            : [];
+        const includeBuyback = !query.sourceType || query.sourceType === 'BUYBACK';
+        const includeExchange = !query.sourceType || query.sourceType === 'EXCHANGE';
+        const fetchTake = range.all ? history_range_service_1.MAX_EXPORT_ROWS : range.skip + range.take;
+        const productRates = includeExchange ? await this.loadProductBuybackRates() : null;
+        const [buybacks, exchanges] = await Promise.all([
+            includeBuyback
+                ? this.prisma.buyback.findMany({
+                    where: {
+                        deletedAt: null,
+                        status: 'COMPLETED',
+                        OR: [
+                            { confirmedAt: window },
+                            { confirmedAt: null, approvedAt: window },
+                            { confirmedAt: null, approvedAt: null, createdAt: window },
+                        ],
+                        ...(query.goldTypeId
+                            ? {
+                                OR: [
+                                    { goldTypeId: query.goldTypeId },
+                                    { lines: { some: { goldTypeId: query.goldTypeId } } },
+                                ],
+                            }
+                            : {}),
+                        ...(q
+                            ? {
+                                OR: [
+                                    { code: { contains: q, mode: 'insensitive' } },
+                                    { customer: { phone: { contains: q, mode: 'insensitive' } } },
+                                    { goldItem: { nameLo: { contains: q, mode: 'insensitive' } } },
+                                    { lines: { some: { goldItem: { nameLo: { contains: q, mode: 'insensitive' } } } } },
+                                    ...(matchedUserIds.length > 0
+                                        ? [
+                                            { createdById: { in: matchedUserIds } },
+                                            { approvedById: { in: matchedUserIds } },
+                                        ]
+                                        : []),
+                                ],
+                            }
+                            : {}),
+                    },
+                    select: {
+                        id: true,
+                        code: true,
+                        confirmedAt: true,
+                        approvedAt: true,
+                        createdAt: true,
+                        createdById: true,
+                        approvedById: true,
+                        goldTypeId: true,
+                        weightG: true,
+                        quantity: true,
+                        goldPercent: true,
+                        payableAmount: true,
+                        paidAmount: true,
+                        customer: { select: { phone: true } },
+                        goldType: { select: { id: true, code: true, nameLo: true } },
+                        goldItem: { select: { nameLo: true } },
+                        payments: { select: { amountLak: true, changeLak: true } },
+                        lines: {
+                            select: {
+                                id: true,
+                                goldTypeId: true,
+                                weightG: true,
+                                quantity: true,
+                                goldPercent: true,
+                                payableAmount: true,
+                                goldType: { select: { id: true, code: true, nameLo: true } },
+                                goldItem: { select: { nameLo: true } },
+                            },
+                            orderBy: { sortOrder: 'asc' },
+                        },
+                    },
+                    orderBy: [{ confirmedAt: 'desc' }, { approvedAt: 'desc' }, { createdAt: 'desc' }],
+                    take: fetchTake,
+                })
+                : Promise.resolve([]),
+            includeExchange
+                ? this.prisma.goldExchange.findMany({
+                    where: {
+                        deletedAt: null,
+                        status: { in: ['APPROVED', 'COMPLETED'] },
+                        OR: [{ approvedAt: window }, { approvedAt: null, createdAt: window }],
+                        ...(query.goldTypeId
+                            ? { oldLines: { some: { goldTypeId: query.goldTypeId } } }
+                            : {}),
+                        ...(q
+                            ? {
+                                OR: [
+                                    { code: { contains: q, mode: 'insensitive' } },
+                                    { customer: { phone: { contains: q, mode: 'insensitive' } } },
+                                    { oldLines: { some: { goldItem: { nameLo: { contains: q, mode: 'insensitive' } } } } },
+                                    ...(matchedUserIds.length > 0
+                                        ? [
+                                            { createdById: { in: matchedUserIds } },
+                                            { approvedById: { in: matchedUserIds } },
+                                        ]
+                                        : []),
+                                ],
+                            }
+                            : {}),
+                    },
+                    select: {
+                        id: true,
+                        code: true,
+                        approvedAt: true,
+                        createdAt: true,
+                        createdById: true,
+                        approvedById: true,
+                        totalPayable: true,
+                        paidAmount: true,
+                        customer: { select: { phone: true } },
+                        oldLines: {
+                            select: {
+                                id: true,
+                                goldTypeId: true,
+                                weightG: true,
+                                quantity: true,
+                                goldType: { select: { id: true, code: true, nameLo: true } },
+                                goldItem: { select: { nameLo: true } },
+                            },
+                        },
+                        newLines: {
+                            select: {
+                                weightG: true,
+                                quantity: true,
+                                goldSku: { select: { goldItem: { select: { code: true } } } },
+                            },
+                        },
+                        payments: { select: { amountLak: true, changeLak: true } },
+                    },
+                    orderBy: [{ approvedAt: 'desc' }, { createdAt: 'desc' }],
+                    take: fetchTake,
+                })
+                : Promise.resolve([]),
+        ]);
+        const entries = [];
+        for (const bb of buybacks) {
+            const receivedAt = bb.confirmedAt ?? bb.approvedAt ?? bb.createdAt;
+            const actualPaid = this.actualBuybackPaid(bb);
+            const rawLines = bb.lines.length > 0
+                ? bb.lines.map((l) => ({
+                    id: l.id,
+                    goldType: l.goldType,
+                    goldItem: l.goldItem,
+                    weightG: toDec(l.weightG).mul(l.quantity),
+                    quantity: l.quantity,
+                    goldPercent: l.goldPercent,
+                    payableAmount: toDec(l.payableAmount),
+                }))
+                : [
+                    {
+                        id: bb.id,
+                        goldType: bb.goldType,
+                        goldItem: bb.goldItem,
+                        weightG: toDec(bb.weightG),
+                        quantity: bb.quantity,
+                        goldPercent: bb.goldPercent,
+                        payableAmount: toDec(bb.payableAmount),
+                    },
+                ];
+            const totalPayable = rawLines.reduce((sum, l) => sum.plus(l.payableAmount), (0, domain_1.dec)(0));
+            const totalWeight = rawLines.reduce((sum, l) => sum.plus(l.weightG), (0, domain_1.dec)(0));
+            for (const line of rawLines) {
+                if (query.goldTypeId && line.goldType.id !== query.goldTypeId)
+                    continue;
+                const paidShare = totalPayable.gt(0)
+                    ? actualPaid.mul(line.payableAmount).div(totalPayable)
+                    : totalWeight.gt(0)
+                        ? actualPaid.mul(line.weightG).div(totalWeight)
+                        : (0, domain_1.dec)(0);
+                entries.push({
+                    id: `bb:${bb.id}:${line.id}`,
+                    refId: bb.id,
+                    sourceType: 'BUYBACK',
+                    code: bb.code,
+                    receivedAt,
+                    customerPhone: bb.customer.phone,
+                    goldType: line.goldType,
+                    goldItem: line.goldItem,
+                    weightG: line.weightG.toFixed(),
+                    quantity: line.quantity,
+                    goldPercent: line.goldPercent ? line.goldPercent.toFixed() : null,
+                    costLak: paidShare.toFixed(),
+                    createdById: bb.createdById,
+                    approvedById: bb.approvedById,
+                });
+            }
+        }
+        for (const ex of exchanges) {
+            const receivedAt = ex.approvedAt ?? ex.createdAt;
+            const oldTotal = ex.oldLines.reduce((sum, l) => sum.plus(toDec(l.weightG).mul(l.quantity)), (0, domain_1.dec)(0));
+            if (oldTotal.lte(0))
+                continue;
+            const newTotal = ex.newLines.reduce((sum, l) => sum.plus(toDec(l.weightG).mul(l.quantity)), (0, domain_1.dec)(0));
+            let actualPaid = (0, domain_1.dec)(0);
+            if (toDec(ex.totalPayable).gt(0)) {
+                const netPayments = ex.payments.reduce((sum, p) => sum.plus(toDec(p.amountLak).minus(toDec(p.changeLak))), (0, domain_1.dec)(0));
+                const rawPaid = ex.payments.length > 0 ? netPayments : toDec(ex.paidAmount);
+                if (rawPaid.gt(0))
+                    actualPaid = rawPaid;
+            }
+            const rawNewGoldValue = ex.newLines.reduce((sum, l) => {
+                const w = toDec(l.weightG).mul(l.quantity);
+                const ratePerG = productRates ? productRates.perGramForSkuItem(l.goldSku?.goldItem?.code) : (0, domain_1.dec)(0);
+                return sum.plus(w.mul(ratePerG));
+            }, (0, domain_1.dec)(0));
+            const swappedNewGoldValue = newTotal.gt(oldTotal)
+                ? rawNewGoldValue.mul(oldTotal).div(newTotal)
+                : rawNewGoldValue;
+            const totalExchangeCost = actualPaid.plus(swappedNewGoldValue);
+            for (const line of ex.oldLines) {
+                if (query.goldTypeId && line.goldType.id !== query.goldTypeId)
+                    continue;
+                const w = toDec(line.weightG).mul(line.quantity);
+                const ratio = w.div(oldTotal);
+                entries.push({
+                    id: `ex:${ex.id}:${line.id}`,
+                    refId: ex.id,
+                    sourceType: 'EXCHANGE',
+                    code: ex.code,
+                    receivedAt,
+                    customerPhone: ex.customer.phone,
+                    goldType: line.goldType,
+                    goldItem: line.goldItem,
+                    weightG: w.toFixed(),
+                    quantity: line.quantity,
+                    goldPercent: null,
+                    costLak: ratio.mul(totalExchangeCost).toFixed(),
+                    createdById: ex.createdById,
+                    approvedById: ex.approvedById,
+                });
+            }
+        }
+        entries.sort((a, b) => b.receivedAt.getTime() - a.receivedAt.getTime() || b.code.localeCompare(a.code));
+        const total = entries.length;
+        const sliced = range.all ? entries : entries.slice(range.skip, range.skip + range.take);
+        const withActors = await this.audit.withActorNames(sliced);
+        return this.range.page(withActors, total, range);
     }
     /** History ມອບຄຳ — ຄ່າເລີ່ມຕົ້ນ = ມື້ນີ້, ກວ້າງອອກໄດ້ຕາມສິດ. */
     async listHandovers(status, query, user, filters) {
@@ -1787,7 +2420,17 @@ let StockService = class StockService {
                 include: {
                     goldType: true,
                     shift: { include: { user: true } },
-                    items: { include: { buyback: { select: { code: true, goldItem: { select: { nameLo: true } } } } } },
+                    items: {
+                        include: {
+                            buyback: {
+                                select: {
+                                    code: true,
+                                    goldType: { select: { nameLo: true } },
+                                    goldItem: { select: { nameLo: true } },
+                                },
+                            },
+                        },
+                    },
                 },
                 orderBy: { createdAt: 'desc' },
                 skip: range.skip,
@@ -1969,7 +2612,7 @@ let StockService = class StockService {
             const claim = await tx.goldHandover.updateMany({
                 where: { id, status: 'PENDING', deletedAt: null },
                 data: {
-                    weightG: D(parsed.out),
+                    weightG: D(parsed.stockIn),
                     grossWeightG: D(parsed.out),
                     pureWeightG: parsed.pure ? D(parsed.pure) : null,
                     glassWeightG: parsed.glass ? D(parsed.glass) : null,
@@ -1987,7 +2630,7 @@ let StockService = class StockService {
                 entity: 'GoldHandover',
                 entityId: id,
                 before: { weightG: existing.weightG.toFixed() },
-                after: { weightG: parsed.out.toFixed() },
+                after: { weightG: parsed.stockIn.toFixed() },
                 summary: `ແກ້ໄຂການມອບຄຳ ${existing.code}`,
             }, tx);
             return tx.goldHandover.findUniqueOrThrow({
@@ -2095,7 +2738,9 @@ let StockService = class StockService {
         const prefix = `${kind}-${String(now.getFullYear()).slice(2)}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
         const count = kind === 'HO'
             ? await client.goldHandover.count({ where: { code: { startsWith: prefix } } })
-            : await client.stockMovement.count({ where: { code: { startsWith: prefix } } });
+            : kind === 'TF'
+                ? await client.oldGoldTransfer.count({ where: { code: { startsWith: prefix } } })
+                : await client.stockMovement.count({ where: { code: { startsWith: prefix } } });
         return `${prefix}-${String(count + 1).padStart(3, '0')}`;
     }
     /* ---------------------------------------------------------------- *
@@ -2266,6 +2911,13 @@ let StockService = class StockService {
                     : null;
             const nextTransformType = dto.transformType !== undefined ? dto.transformType : movement.transformType;
             const activePartner = partner ?? movement.partner;
+            if (movement.type === 'IN' &&
+                movement.scope === 'NEW' &&
+                laborFeeThb.gt(0) &&
+                activePartner &&
+                !activePartner.tracksCashApAr) {
+                throw new common_1.BadRequestException(`ແຫຼ່ງ "${activePartner.nameLo}" ບໍ່ໄດ້ເປີດຕິດຕາມ AP/AR (Cash) — ບໍ່ສາມາດບັນທຶກຄ່າແຮງຊ່າງໄດ້`);
+            }
             const isFactory = movement.scope === 'OLD' &&
                 (activePartner?.type === 'FACTORY' ||
                     (!activePartner?.type && activePartner?.code === 'FACTORY'));
@@ -2425,11 +3077,7 @@ let StockService = class StockService {
             if (aparRow) {
                 const pId = partner?.id ?? movement.partnerId;
                 if (pId) {
-                    const effectiveExpectedReturnG = nextGoldPercent
-                        ? (0, domain_1.expectedReturnWeight)(totalGoldG, nextGoldPercent)
-                        : movement.expectedReturnG
-                            ? toDec(movement.expectedReturnG)
-                            : null;
+                    const effectiveExpectedReturnG = updated.expectedReturnG !== null ? toDec(updated.expectedReturnG) : null;
                     const aparWeight = effectiveExpectedReturnG ?? totalGoldG;
                     await tx.goldApArLedger.update({
                         where: { id: aparRow.id },

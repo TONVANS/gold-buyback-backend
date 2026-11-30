@@ -108,6 +108,19 @@ let StockController = class StockController {
     oldGoldSummary() {
         return this.stock.oldGoldSummary();
     }
+    oldGoldReceivedHistory(query, user) {
+        return this.stock.oldGoldReceivedHistory(query, user);
+    }
+    /* ---- §4.2 ປ່ຽນປະເພດຄຳເກົ່າ (ກ່ອນມອບເຂົ້າສາງ) ---- */
+    listOldGoldTransfers(query, user) {
+        return this.stock.listOldGoldTransfers(query, user);
+    }
+    createOldGoldTransfer(dto, user, req) {
+        const shiftId = req.shift?.id;
+        if (!shiftId)
+            throw new common_1.BadRequestException('ຕ້ອງເປີດກະກ່ອນປ່ຽນປະເພດຄຳ');
+        return this.stock.transferOldGold(dto, user, shiftId);
+    }
     /* ---- §4.2 ມອບຄຳລະຫວ່າງມື້ ---- */
     // ຄ່າເລີ່ມຕົ້ນ = ມື້ນີ້; ສິດກວ້າງວັນທີບັງຄັບຢູ່ HistoryRangeService ບໍ່ແມ່ນ FE.
     listHandovers(query, user) {
@@ -328,6 +341,36 @@ __decorate([
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", void 0)
 ], StockController.prototype, "oldGoldSummary", null);
+__decorate([
+    (0, common_1.Get)('old-gold/received-history'),
+    openapi.ApiResponse({ status: 200 }),
+    __param(0, (0, common_1.Query)()),
+    __param(1, (0, current_user_decorator_1.CurrentUser)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [stock_dto_1.OldGoldReceivedHistoryQueryDto, Object]),
+    __metadata("design:returntype", void 0)
+], StockController.prototype, "oldGoldReceivedHistory", null);
+__decorate([
+    (0, common_1.Get)('old-gold-transfers'),
+    openapi.ApiResponse({ status: 200 }),
+    __param(0, (0, common_1.Query)()),
+    __param(1, (0, current_user_decorator_1.CurrentUser)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [stock_dto_1.OldGoldTransferQueryDto, Object]),
+    __metadata("design:returntype", void 0)
+], StockController.prototype, "listOldGoldTransfers", null);
+__decorate([
+    (0, roles_decorator_1.Roles)('PAYMENT', 'ADMIN', 'MANAGER'),
+    (0, requires_shift_decorator_1.RequiresOpenShift)(),
+    (0, common_1.Post)('old-gold-transfers'),
+    openapi.ApiResponse({ status: 201, type: Object }),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, current_user_decorator_1.CurrentUser)()),
+    __param(2, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [stock_dto_1.CreateOldGoldTransferDto, Object, Object]),
+    __metadata("design:returntype", void 0)
+], StockController.prototype, "createOldGoldTransfer", null);
 __decorate([
     (0, common_1.Get)('handovers'),
     openapi.ApiResponse({ status: 200 }),

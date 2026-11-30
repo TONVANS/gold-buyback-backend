@@ -98,9 +98,23 @@ export class HistoryRangeDto {
 }
 
 /**
+ * ຕົວກອງປະຫວັດພ້ອມຊ່ອງຄົ້ນຫາ (ໂດຍບໍ່ມີຕົວກອງເວລາ).
+ */
+export class SearchHistoryRangeDto extends HistoryRangeDto {
+  @ApiPropertyOptional({
+    description: 'ຄົ້ນຫາຕາມ ເບີໂທລູກຄ້າ / ເລກບິນ / ຊື່ພະນັກງານຮັບ / ລະຫັດ Order',
+  })
+  @IsOptional()
+  @BlankIsAbsent()
+  @IsString()
+  @MaxLength(100, { message: 'ຄຳຄົ້ນຫາຍາວເກີນ 100 ຕົວ' })
+  search?: string;
+}
+
+/**
  * ຕົວກອງປະຫວັດພ້ອມຊ່ວງເວລາ (start_time - end_time) ແລະ ຊ່ອງຄົ້ນຫາ.
  */
-export class TimeSearchHistoryRangeDto extends HistoryRangeDto {
+export class TimeSearchHistoryRangeDto extends SearchHistoryRangeDto {
   @ApiPropertyOptional({ example: '08:00', description: 'ເວລາເລີ່ມຕົ້ນ (HH:mm)' })
   @IsOptional()
   @BlankIsAbsent()
@@ -126,15 +140,6 @@ export class TimeSearchHistoryRangeDto extends HistoryRangeDto {
   @BlankIsAbsent()
   @Matches(TIME_FILTER_PATTERN, { message: 'endTime ຕ້ອງເປັນຮູບແບບ HH:mm' })
   endTime?: string;
-
-  @ApiPropertyOptional({
-    description: 'ຄົ້ນຫາຕາມ ເບີໂທລູກຄ້າ / ເລກບິນ / ຊື່ພະນັກງານຮັບ / ລະຫັດ Order',
-  })
-  @IsOptional()
-  @BlankIsAbsent()
-  @IsString()
-  @MaxLength(100, { message: 'ຄຳຄົ້ນຫາຍາວເກີນ 100 ຕົວ' })
-  search?: string;
 }
 
 /** What a paginated history endpoint returns. */

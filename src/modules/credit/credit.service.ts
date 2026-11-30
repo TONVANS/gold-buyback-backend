@@ -960,6 +960,15 @@ export class CreditService {
         throw new ConflictException('ຍອດຄ້າງຮັບມີການປ່ຽນແປງແລ້ວ — ກະລຸນາໂຫຼດຄືນ');
       }
 
+      const legMethods = new Set(receipt.lines.map((l) => l.method));
+      const legBankIds = new Set(
+        receipt.lines.filter((l) => l.method === 'BANK' && l.bankAccountId).map((l) => l.bankAccountId!),
+      );
+      const ledgerMethod =
+        legMethods.size === 1 ? receipt.lines[0]!.method : null;
+      const ledgerBankAccountId =
+        ledgerMethod === 'BANK' && legBankIds.size === 1 ? [...legBankIds][0]! : null;
+
       // One row and one cash/bank movement per leg, so Payment Wallet and
       // Module Bank each show what actually arrived in them.
       for (const line of receipt.lines) {
@@ -984,6 +993,8 @@ export class CreditService {
           note: `ຮັບຄ່າງວດສິນເຊື່ອ ${credit.code}`,
           changeNote: `ເງິນທອນຄ່າງວດສິນເຊື່ອ ${credit.code}`,
           refId: credit.id,
+          // ຮັບຄ່າງວດສິນເຊື່ອຜ່ານ Bank ບໍ່ຕ້ອງເຂົ້າໜ້າ Bank (To Day) ຂອງ Payment.
+          bankRefType: 'GoldCreditReceipt',
           createdById: user.id,
         });
       }
@@ -995,6 +1006,8 @@ export class CreditService {
         refId: credit.id,
         note: `ຮັບຄ່າງວດ ${credit.code}`,
         createdById: user.id,
+        method: ledgerMethod,
+        bankAccountId: ledgerBankAccountId,
       });
 
       const updated = await tx.goldCredit.findUniqueOrThrow({
@@ -1097,6 +1110,7 @@ export class CreditService {
       note: string;
       changeNote?: string;
       refId: string;
+      bankRefType?: string;
       createdById: string;
     },
   ) {
@@ -1122,7 +1136,7 @@ export class CreditService {
           type: 'DEPOSIT',
           currency: input.receipt.currency,
           amount: input.receipt.amount,
-          refType: 'GoldCredit',
+          refType: input.bankRefType ?? 'GoldCredit',
           refId: input.refId,
           note: input.note,
           createdById: input.createdById,

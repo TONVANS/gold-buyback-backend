@@ -276,3 +276,35 @@ export class UpdateOldLedgerRowDto {
   @IsOptional() @IsDecimalString({ labelLo: 'ນ້ຳໜັກ' }) weightG?: string;
   @IsOptional() @IsDecimalString({ labelLo: 'ຕົ້ນທຶນ' }) totalCost?: string;
 }
+
+export class OldGoldTransferQueryDto extends HistoryRangeDto {
+  @IsOptional() @IsString() goldTypeId?: string;
+  @IsOptional() @IsString() @MaxLength(100, { message: 'ຄຳຄົ້ນຫາຍາວເກີນ 100 ຕົວ' }) q?: string;
+}
+
+export class OldGoldReceivedHistoryQueryDto extends TimeSearchHistoryRangeDto {
+  @ApiPropertyOptional({ enum: ['BUYBACK', 'EXCHANGE'], description: 'ແຫຼ່ງທີ່ມາ (Buyback / ປ່ຽນເປັນເງິນ)' })
+  @IsOptional()
+  @BlankIsAbsent()
+  @IsIn(['BUYBACK', 'EXCHANGE'])
+  sourceType?: 'BUYBACK' | 'EXCHANGE';
+
+  @ApiPropertyOptional({ description: 'ປະເພດຄຳ ID' })
+  @IsOptional()
+  @BlankIsAbsent()
+  @IsString()
+  goldTypeId?: string;
+}
+
+export class CreateOldGoldTransferDto {
+  @IsString() fromGoldTypeId: string;
+  @IsString() toGoldTypeId: string;
+
+  @IsDecimalString({ labelLo: 'ນ້ຳໜັກທີ່ຕ້ອງການປ່ຽນ' })
+  weightG: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500, { message: 'ໝາຍເຫດຍາວເກີນ 500 ຕົວ' })
+  note?: string;
+}

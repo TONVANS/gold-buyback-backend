@@ -213,12 +213,13 @@ export class CatalogService {
 
   // --- ແຫຼ່ງຮັບເຂົ້າ / ແຫຼ່ງສົ່ງອອກ -------------------------------------------
 
-  async listPartners(direction?: 'IN' | 'OUT', withActor = false) {
+  async listPartners(direction?: 'IN' | 'OUT', withActor = false, tracksCashApAr?: boolean) {
     const rows = await this.prisma.partnerSource.findMany({
       where: {
         deletedAt: null,
         isActive: true,
         ...(direction ? { direction: { in: [direction, 'BOTH'] } } : {}),
+        ...(tracksCashApAr !== undefined ? { tracksCashApAr } : {}),
       },
       orderBy: { sortOrder: 'asc' },
     });
@@ -226,7 +227,13 @@ export class CatalogService {
   }
 
   async createPartner(
-    data: { nameLo: string; direction: 'IN' | 'OUT' | 'BOTH'; type?: PartnerType; tracksGoldApAr?: boolean },
+    data: {
+      nameLo: string;
+      direction: 'IN' | 'OUT' | 'BOTH';
+      type?: PartnerType;
+      tracksGoldApAr?: boolean;
+      tracksCashApAr?: boolean;
+    },
     actorId: string,
   ) {
     await this.assertNameFree(this.prisma.partnerSource as never, data.nameLo, 'ແຫຼ່ງ');
@@ -239,6 +246,7 @@ export class CatalogService {
         direction: data.direction,
         type: data.type ?? 'INTERNAL',
         tracksGoldApAr: data.tracksGoldApAr ?? false,
+        tracksCashApAr: data.tracksCashApAr ?? false,
         sortOrder: (max._max.sortOrder ?? 0) + 1,
       },
     });
@@ -649,6 +657,7 @@ export class CatalogService {
       direction?: 'IN' | 'OUT' | 'BOTH';
       type?: PartnerType;
       tracksGoldApAr?: boolean;
+      tracksCashApAr?: boolean;
       isActive?: boolean;
     },
     actorId: string,
@@ -665,6 +674,7 @@ export class CatalogService {
         ...(data.direction !== undefined ? { direction: data.direction } : {}),
         ...(data.type !== undefined ? { type: data.type } : {}),
         ...(data.tracksGoldApAr !== undefined ? { tracksGoldApAr: data.tracksGoldApAr } : {}),
+        ...(data.tracksCashApAr !== undefined ? { tracksCashApAr: data.tracksCashApAr } : {}),
         ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
       },
     });

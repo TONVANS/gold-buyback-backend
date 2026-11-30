@@ -35,13 +35,10 @@ const D = (value) => new client_1.Prisma.Decimal(value.toFixed());
  *
  * Workflow:
  *   ຜູ້ປະເມີນ ສ້າງລາຍການ (PENDING)
- *     -> payment ກົດ Approve (APPROVED)
- *       -> ຜູ້ປະເມີນ ກົດຢືນຢັນອີກຄັ້ງ (COMPLETED)
- *
- * Nothing moves until COMPLETED. At that point the cash/bank payout and the
- * Stock (OLD) receipt are written in ONE transaction, so the shop can never
- * end up having paid for gold it did not book, or booked gold it did not pay
- * for.
+ *     -> payment ກົດ Approve (COMPLETED): ຕັດເງິນສົດ/ທະນາຄານທັນທີ ແລະ ຄຳເກົ່າເຂົ້າໜ້າ
+ *        "ຄຳເກົ່າທັງໝົດ" (payment/old-gold)
+ *     -> payment ສົ່ງມອບຄຳເຂົ້າສາງ (GoldHandover)
+ *     -> ສາງ (Warehouse) ກົດຮັບ -> ບັນທຶກເຂົ້າ Stock (OLD)
  */
 let BuybackService = class BuybackService {
     prisma;
@@ -388,36 +385,67 @@ let BuybackService = class BuybackService {
         });
         return { ...updated, branch: summary.branch };
     }
-    /** payment ກົດ Approve / Reject (TOR §4.2). */
+    /**
+     * payment ກົດ Approve / Reject (TOR §4.2 & §5.1).
+     *
+     * ເມື່ອ Payment Approve: ຕັດເງິນສົດ/ທະນາຄານທັນທີ ແລະ ປ່ຽນສະຖານະເປັນ COMPLETED
+     * ເພື່ອໃຫ້ຄຳເກົ່າເຂົ້າໄປໃນໜ້າ "ຄຳເກົ່າທັງໝົດ" (payment/old-gold) ລໍຖ້າ Payment
+     * ສົ່ງມອບເຂົ້າ Stock (OLD).
+     */
     async review(id, dto, user, openShiftId) {
         const buyback = await this.prisma.buyback.findFirst({
             where: { id, deletedAt: null },
-            include: { payments: true },
+            include: {
+                shift: { select: { id: true, status: true } },
+                payments: true,
+            },
         });
         if (!buyback)
             throw new common_1.NotFoundException('ບໍ່ພົບລາຍການ Buyback');
-        const next = dto.decision === 'APPROVED' ? 'APPROVED' : 'REJECTED';
-        this.approval.assertTransition(buyback.status, next);
+        const decisionStatus = dto.decision === 'APPROVED' ? 'APPROVED' : 'REJECTED';
+        this.approval.assertTransition(buyback.status, decisionStatus);
+        const next = dto.decision === 'APPROVED' ? 'COMPLETED' : 'REJECTED';
+        const day = dto.decision === 'APPROVED' ? await this.businessDay.current() : null;
+        const hasCashOrChange = buyback.payments.some((p) => p.method === 'CASH' || (0, domain_1.dec)(p.changeLak.toFixed()).gt(0));
         return this.prisma.$transaction(async (tx) => {
+            let cashShiftId;
             if (dto.decision === 'APPROVED') {
-                const cashShiftId = await this.cash.resolveCounterCashShiftId({
+                cashShiftId = await this.cash.resolveCounterCashShiftId({
                     actor: user,
                     openShiftId,
                     client: tx,
                 });
+                if (hasCashOrChange && !cashShiftId) {
+                    throw new common_1.BadRequestException('ກະລຸນາເປີດກະ Payment ແລະ ເບີກເງິນເຂົ້າກະເປົ໋າເງິນສົດ (To Day) ກ່ອນອະນຸມັດລາຍການເງິນສົດ');
+                }
                 await this.cash.assertShiftWalletAndBankFunds(cashShiftId, buyback.payments, `ການຈ່າຍ Buyback ${buyback.code}`, { excludeBuybackId: buyback.id, client: tx });
             }
+            const now = new Date();
             const claim = await tx.buyback.updateMany({
                 where: { id, status: buyback.status, deletedAt: null },
                 data: {
                     status: next,
                     approvedById: user.id,
-                    approvedAt: new Date(),
+                    approvedAt: now,
+                    ...(dto.decision === 'APPROVED' ? { confirmedAt: now } : {}),
                     rejectReason: dto.decision === 'REJECTED' ? (dto.reason ?? null) : null,
                 },
             });
             if (claim.count !== 1) {
                 throw new common_1.ConflictException('ສະຖານະລາຍການມີການປ່ຽນແປງແລ້ວ — ກະລຸນາໂຫຼດຄືນ');
+            }
+            if (dto.decision === 'APPROVED' && day) {
+                // 1. Money leaves Payment's cash wallet (CASH) / Module Bank (BANK).
+                //    Old gold enters Payment's Old Gold pool (payment/old-gold) and waits
+                //    for Payment handover + Warehouse approval before entering Stock (OLD).
+                await this.postCashAndBankOut(tx, {
+                    businessDayId: day.id,
+                    shiftId: cashShiftId ?? openShiftId ?? buyback.shiftId,
+                    buybackId: buyback.id,
+                    code: buyback.code,
+                    payments: buyback.payments,
+                    actorId: user.id,
+                });
             }
             const updated = await tx.buyback.findUniqueOrThrow({ where: { id } });
             await this.audit.record({
@@ -427,13 +455,15 @@ let BuybackService = class BuybackService {
                 entityId: id,
                 before: { status: buyback.status },
                 after: { status: next },
-                summary: `${dto.decision === 'APPROVED' ? 'ອະນຸມັດ' : 'ປະຕິເສດ'} Buyback ${buyback.code}`,
+                summary: dto.decision === 'APPROVED'
+                    ? `ອະນຸມັດ Buyback ${buyback.code} — ຈ່າຍ ${buyback.payableAmount.toFixed(0)} LAK, ສົ່ງຄຳເຂົ້າໜ້າຄຳເກົ່າ`
+                    : `ປະຕິເສດ Buyback ${buyback.code}`,
             }, tx);
             await this.notifications.notify({
                 kind: 'APPROVAL_RESULT',
                 recipientUserId: buyback.createdById,
                 title: dto.decision === 'APPROVED'
-                    ? `Buyback ${buyback.code} ຖືກອະນຸມັດ — ກະລຸນາກົດຢືນຢັນ`
+                    ? `Buyback ${buyback.code} ຖືກອະນຸມັດ — ຈ່າຍເງິນ ແລະ ສົ່ງເຂົ້າໜ້າຄຳເກົ່າແລ້ວ`
                     : `Buyback ${buyback.code} ຖືກປະຕິເສດ`,
                 body: dto.reason ?? undefined,
                 refType: 'Buyback',
@@ -443,10 +473,9 @@ let BuybackService = class BuybackService {
         });
     }
     /**
-     * ຜູ້ປະເມີນ ກົດຢືນຢັນອີກຄັ້ງ -> COMPLETED.
+     * ຮອງຮັບລາຍການເກົ່າທີ່ຄ້າງຢູ່ໃນສະຖານະ APPROVED ກ່ອນອັບເດດ: ຜູ້ປະເມີນ ກົດຢືນຢັນ -> COMPLETED.
      *
-     * This is the only point at which anything moves. Cash/bank out and Stock
-     * (OLD) in are posted together; if either fails, neither happens.
+     * ຕັດເງິນສົດ/ທະນາຄານ ແລະ ສົ່ງຄຳເຂົ້າໜ້າຄຳເກົ່າ (payment/old-gold) — ບໍ່ລົງ Stock (OLD) ໂດຍກົງແລ້ວ.
      */
     async confirm(id, user, openShiftId) {
         const buyback = await this.prisma.buyback.findFirst({
@@ -495,37 +524,9 @@ let BuybackService = class BuybackService {
                 payments: buyback.payments,
                 actorId: user.id,
             });
-            /*
-             * 2. ຄຳເຂົ້າ Stock (OLD) ຕາມ ປະເພດຄຳ ຂອງແຕ່ລະແຖວ ດ້ວຍລາຄາຂອງແຖວນັ້ນ.
-             *
-             * ບິນດຽວມີຫຼາຍປະເພດຄຳໄດ້ ສະນັ້ນຈຶ່ງລົງເປັນແຖວ — ຖ້າລົງກ້ອນດຽວຕາມ
-             * ປະເພດຂອງຫົວບິນ ສາງຂອງປະເພດອື່ນຈະຂາດ ແລະ WAC ຈະຜິດ.
-             */
-            const postings = buyback.lines.length
-                ? buyback.lines.map((line) => ({
-                    goldTypeId: line.goldTypeId,
-                    goldG: (0, domain_1.dec)(line.weightG.toFixed()).mul(line.quantity),
-                    priceIn: (0, domain_1.dec)(line.payableAmount.toFixed()),
-                }))
-                : [
-                    {
-                        goldTypeId: buyback.goldTypeId,
-                        goldG: (0, domain_1.dec)(buyback.weightG.toFixed()),
-                        priceIn: (0, domain_1.dec)(buyback.payableAmount.toFixed()),
-                    },
-                ];
-            for (const posting of postings) {
-                await this.stockLedger.postOld(tx, {
-                    goldTypeId: posting.goldTypeId,
-                    businessDayId: day.id,
-                    goldInG: posting.goldG,
-                    priceIn: posting.priceIn,
-                    partnerLabel: 'Cashier',
-                    typeLabel: `Buyback ${buyback.code}`,
-                    createdById: user.id,
-                });
-            }
-            const goldG = postings.reduce((sum, p) => sum.plus(p.goldG), (0, domain_1.dec)(0));
+            const goldG = buyback.lines.length
+                ? buyback.lines.reduce((sum, l) => sum.plus((0, domain_1.dec)(l.weightG.toFixed()).mul(l.quantity)), (0, domain_1.dec)(0))
+                : (0, domain_1.dec)(buyback.weightG.toFixed());
             const updated = await tx.buyback.findUniqueOrThrow({ where: { id } });
             await this.audit.record({
                 actorId: user.id,
@@ -534,7 +535,7 @@ let BuybackService = class BuybackService {
                 entityId: id,
                 before: { status: buyback.status },
                 after: { status: 'COMPLETED' },
-                summary: `ຢືນຢັນ Buyback ${buyback.code} — ຈ່າຍ ${buyback.payableAmount.toFixed(0)} LAK, ຮັບຄຳ ${goldG.toFixed()} g`,
+                summary: `ຢືນຢັນ Buyback ${buyback.code} — ຈ່າຍ ${buyback.payableAmount.toFixed(0)} LAK, ສົ່ງຄຳ ${goldG.toFixed()} g ເຂົ້າໜ້າຄຳເກົ່າ`,
             }, tx);
             return updated;
         });

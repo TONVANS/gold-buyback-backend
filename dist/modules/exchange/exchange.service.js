@@ -270,6 +270,7 @@ let ExchangeService = class ExchangeService {
             shopBuybackPrice: totals.shopBuybackPrice.toFixed(),
             totalPayable: totals.totalPayable.toFixed(),
             isBalanced: validation.isBalanced,
+            newExceedsActualOld: validation.newExceedsActualOld,
             difference: validation.difference.toFixed(),
             messageLo: validation.messageLo,
             newLines: input.newLines.map((l) => ({
@@ -507,7 +508,7 @@ let ExchangeService = class ExchangeService {
             return saved;
         });
     }
-    /** payment ກົດ Approve / Reject. */
+    /** payment ກົດ Approve / Reject — ເມື່ອ Approve ປ່ຽນສະຖານະເປັນ COMPLETED ທັນທີ. */
     async review(id, dto, user, openShiftId) {
         const exchange = await this.prisma.goldExchange.findFirst({
             where: { id, deletedAt: null },
@@ -515,8 +516,9 @@ let ExchangeService = class ExchangeService {
         });
         if (!exchange)
             throw new common_1.NotFoundException('ບໍ່ພົບລາຍການ');
-        const next = dto.decision === 'APPROVED' ? 'APPROVED' : 'REJECTED';
-        this.approval.assertTransition(exchange.status, next);
+        const decisionStatus = dto.decision === 'APPROVED' ? 'APPROVED' : 'REJECTED';
+        this.approval.assertTransition(exchange.status, decisionStatus);
+        const next = dto.decision === 'APPROVED' ? 'COMPLETED' : 'REJECTED';
         const isIncoming = (0, domain_1.dec)(exchange.totalPayable.toFixed()).lt(0);
         const day = await this.businessDay.current();
         return this.prisma.$transaction(async (tx) => {
@@ -637,8 +639,8 @@ let ExchangeService = class ExchangeService {
         });
         if (!exchange)
             throw new common_1.NotFoundException('ບໍ່ພົບລາຍການ');
-        if (exchange.status !== 'APPROVED') {
-            throw new common_1.ConflictException('ຊຳລະຄ້າງໄດ້ສະເພາະລາຍການທີ່ອະນຸມັດແລ້ວ');
+        if (!['APPROVED', 'COMPLETED'].includes(exchange.status)) {
+            throw new common_1.ConflictException('ຊຳລະຄ້າງໄດ້ສະເພາະລາຍການທີ່ອະນຸມັດແລ້ວ ຫຼື ສຳເລັດແລ້ວ');
         }
         const outstanding = (0, domain_1.dec)(exchange.outstandingAmount.toFixed());
         if (outstanding.lte(0)) {

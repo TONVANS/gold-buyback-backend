@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TimeSearchHistoryRangeDto = exports.HistoryRangeDto = exports.BlankIsAbsent = exports.TIME_FILTER_PATTERN = void 0;
+exports.TimeSearchHistoryRangeDto = exports.SearchHistoryRangeDto = exports.HistoryRangeDto = exports.BlankIsAbsent = exports.TIME_FILTER_PATTERN = void 0;
 const openapi = require("@nestjs/swagger");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -124,18 +124,37 @@ __decorate([
     __metadata("design:type", String)
 ], HistoryRangeDto.prototype, "all", void 0);
 /**
+ * ຕົວກອງປະຫວັດພ້ອມຊ່ອງຄົ້ນຫາ (ໂດຍບໍ່ມີຕົວກອງເວລາ).
+ */
+class SearchHistoryRangeDto extends HistoryRangeDto {
+    search;
+    static _OPENAPI_METADATA_FACTORY() {
+        return { search: { required: false, type: () => String, maxLength: 100 } };
+    }
+}
+exports.SearchHistoryRangeDto = SearchHistoryRangeDto;
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        description: 'ຄົ້ນຫາຕາມ ເບີໂທລູກຄ້າ / ເລກບິນ / ຊື່ພະນັກງານຮັບ / ລະຫັດ Order',
+    }),
+    (0, class_validator_1.IsOptional)(),
+    (0, exports.BlankIsAbsent)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(100, { message: 'ຄຳຄົ້ນຫາຍາວເກີນ 100 ຕົວ' }),
+    __metadata("design:type", String)
+], SearchHistoryRangeDto.prototype, "search", void 0);
+/**
  * ຕົວກອງປະຫວັດພ້ອມຊ່ວງເວລາ (start_time - end_time) ແລະ ຊ່ອງຄົ້ນຫາ.
  */
-class TimeSearchHistoryRangeDto extends HistoryRangeDto {
+class TimeSearchHistoryRangeDto extends SearchHistoryRangeDto {
     start_time;
     end_time;
     /** camelCase alias for start_time. */
     startTime;
     /** camelCase alias for end_time. */
     endTime;
-    search;
     static _OPENAPI_METADATA_FACTORY() {
-        return { start_time: { required: false, type: () => String }, end_time: { required: false, type: () => String }, startTime: { required: false, type: () => String, description: "camelCase alias for start_time." }, endTime: { required: false, type: () => String, description: "camelCase alias for end_time." }, search: { required: false, type: () => String, maxLength: 100 } };
+        return { start_time: { required: false, type: () => String }, end_time: { required: false, type: () => String }, startTime: { required: false, type: () => String, description: "camelCase alias for start_time." }, endTime: { required: false, type: () => String, description: "camelCase alias for end_time." } };
     }
 }
 exports.TimeSearchHistoryRangeDto = TimeSearchHistoryRangeDto;
@@ -167,14 +186,4 @@ __decorate([
     (0, class_validator_1.Matches)(exports.TIME_FILTER_PATTERN, { message: 'endTime ຕ້ອງເປັນຮູບແບບ HH:mm' }),
     __metadata("design:type", String)
 ], TimeSearchHistoryRangeDto.prototype, "endTime", void 0);
-__decorate([
-    (0, swagger_1.ApiPropertyOptional)({
-        description: 'ຄົ້ນຫາຕາມ ເບີໂທລູກຄ້າ / ເລກບິນ / ຊື່ພະນັກງານຮັບ / ລະຫັດ Order',
-    }),
-    (0, class_validator_1.IsOptional)(),
-    (0, exports.BlankIsAbsent)(),
-    (0, class_validator_1.IsString)(),
-    (0, class_validator_1.MaxLength)(100, { message: 'ຄຳຄົ້ນຫາຍາວເກີນ 100 ຕົວ' }),
-    __metadata("design:type", String)
-], TimeSearchHistoryRangeDto.prototype, "search", void 0);
 //# sourceMappingURL=history-range.dto.js.map

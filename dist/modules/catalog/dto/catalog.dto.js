@@ -83,8 +83,9 @@ class CreatePartnerDto extends LegacyCode {
     direction;
     type;
     tracksGoldApAr;
+    tracksCashApAr;
     static _OPENAPI_METADATA_FACTORY() {
-        return { nameLo: { required: true, type: () => String, minLength: 1, maxLength: 80 }, direction: { required: true, enum: ["IN", "OUT", "BOTH"], enum: ['IN', 'OUT', 'BOTH'] }, type: { required: false, enum: ["FACTORY", "SMITH", "SUPPLIER", "INTERNAL"], enum: ['FACTORY', 'SMITH', 'SUPPLIER', 'INTERNAL'] }, tracksGoldApAr: { required: false, type: () => Boolean } };
+        return { nameLo: { required: true, type: () => String, minLength: 1, maxLength: 80 }, direction: { required: true, enum: ["IN", "OUT", "BOTH"], enum: ['IN', 'OUT', 'BOTH'] }, type: { required: false, enum: ["FACTORY", "SMITH", "SUPPLIER", "INTERNAL"], enum: ['FACTORY', 'SMITH', 'SUPPLIER', 'INTERNAL'] }, tracksGoldApAr: { required: false, type: () => Boolean }, tracksCashApAr: { required: false, type: () => Boolean } };
     }
 }
 exports.CreatePartnerDto = CreatePartnerDto;
@@ -108,6 +109,11 @@ __decorate([
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], CreatePartnerDto.prototype, "tracksGoldApAr", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], CreatePartnerDto.prototype, "tracksCashApAr", void 0);
 /**
  * Updates never touch `code`. An issued code may already be printed on a
  * receipt or quoted in a ledger row, so it is the one field that has to stay
@@ -184,9 +190,10 @@ class UpdatePartnerDto {
     direction;
     type;
     tracksGoldApAr;
+    tracksCashApAr;
     isActive;
     static _OPENAPI_METADATA_FACTORY() {
-        return { nameLo: { required: false, type: () => String, minLength: 1, maxLength: 80 }, direction: { required: false, enum: ["IN", "OUT", "BOTH"], enum: ['IN', 'OUT', 'BOTH'] }, type: { required: false, enum: ["FACTORY", "SMITH", "SUPPLIER", "INTERNAL"], enum: ['FACTORY', 'SMITH', 'SUPPLIER', 'INTERNAL'] }, tracksGoldApAr: { required: false, type: () => Boolean }, isActive: { required: false, type: () => Boolean } };
+        return { nameLo: { required: false, type: () => String, minLength: 1, maxLength: 80 }, direction: { required: false, enum: ["IN", "OUT", "BOTH"], enum: ['IN', 'OUT', 'BOTH'] }, type: { required: false, enum: ["FACTORY", "SMITH", "SUPPLIER", "INTERNAL"], enum: ['FACTORY', 'SMITH', 'SUPPLIER', 'INTERNAL'] }, tracksGoldApAr: { required: false, type: () => Boolean }, tracksCashApAr: { required: false, type: () => Boolean }, isActive: { required: false, type: () => Boolean } };
     }
 }
 exports.UpdatePartnerDto = UpdatePartnerDto;
@@ -212,6 +219,11 @@ __decorate([
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], UpdatePartnerDto.prototype, "tracksGoldApAr", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], UpdatePartnerDto.prototype, "tracksCashApAr", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsBoolean)(),

@@ -621,13 +621,17 @@ describe('TOR §7.2 — stock-out guard and smith return weight', () => {
     expect(check.messageLo).toContain('0.5');
   });
 
-  it('rounds the expected smith return UP', () => {
+  it('keeps 2 decimal places without rounding for the expected smith return', () => {
     // 100 g at 96% = 96 exactly
     expect(expectedReturnWeight(100, 96).toNumber()).toBe(96);
     // 50 g at 96% = 48 exactly
     expect(expectedReturnWeight(50, 96).toNumber()).toBe(48);
-    // 33 g at 96% = 31.68 -> 32
-    expect(expectedReturnWeight(33, 96).toNumber()).toBe(32);
+    // 33 g at 96% = 31.68 -> 31.68 (no integer round-up)
+    expect(expectedReturnWeight(33, 96).toNumber()).toBe(31.68);
+    // 10.123 g at 96% = 9.71808 -> 9.71 (ROUNDDOWN to 2 decimals)
+    expect(expectedReturnWeight('10.123', 96).toNumber()).toBe(9.71);
+    // 33.33 g at 96% = 31.9968 -> 31.99 (ROUNDDOWN to 2 decimals)
+    expect(expectedReturnWeight('33.33', 96).toNumber()).toBe(31.99);
   });
 });
 

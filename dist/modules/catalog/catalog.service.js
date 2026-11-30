@@ -186,12 +186,13 @@ let CatalogService = class CatalogService {
         return { cabinet, lines, totalWeightG: totalWeightG.toFixed(4) };
     }
     // --- ແຫຼ່ງຮັບເຂົ້າ / ແຫຼ່ງສົ່ງອອກ -------------------------------------------
-    async listPartners(direction, withActor = false) {
+    async listPartners(direction, withActor = false, tracksCashApAr) {
         const rows = await this.prisma.partnerSource.findMany({
             where: {
                 deletedAt: null,
                 isActive: true,
                 ...(direction ? { direction: { in: [direction, 'BOTH'] } } : {}),
+                ...(tracksCashApAr !== undefined ? { tracksCashApAr } : {}),
             },
             orderBy: { sortOrder: 'asc' },
         });
@@ -208,6 +209,7 @@ let CatalogService = class CatalogService {
                 direction: data.direction,
                 type: data.type ?? 'INTERNAL',
                 tracksGoldApAr: data.tracksGoldApAr ?? false,
+                tracksCashApAr: data.tracksCashApAr ?? false,
                 sortOrder: (max._max.sortOrder ?? 0) + 1,
             },
         });
@@ -576,6 +578,7 @@ let CatalogService = class CatalogService {
                 ...(data.direction !== undefined ? { direction: data.direction } : {}),
                 ...(data.type !== undefined ? { type: data.type } : {}),
                 ...(data.tracksGoldApAr !== undefined ? { tracksGoldApAr: data.tracksGoldApAr } : {}),
+                ...(data.tracksCashApAr !== undefined ? { tracksCashApAr: data.tracksCashApAr } : {}),
                 ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
             },
         });

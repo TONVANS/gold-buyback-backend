@@ -170,7 +170,7 @@ __decorate([
     (0, class_validator_1.IsIn)(['INCOME', 'EXPENSE']),
     __metadata("design:type", String)
 ], IncomeExpenseHistoryDto.prototype, "kind", void 0);
-class ConsignmentListDto extends history_range_dto_1.TimeSearchHistoryRangeDto {
+class ConsignmentListDto extends history_range_dto_1.SearchHistoryRangeDto {
     status;
     static _OPENAPI_METADATA_FACTORY() {
         return { status: { required: false, enum: ["HELD", "RETURNED"], enum: ['HELD', 'RETURNED'] } };

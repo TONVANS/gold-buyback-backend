@@ -16,6 +16,7 @@ import { Type } from 'class-transformer';
 import {
   BlankIsAbsent,
   HistoryRangeDto,
+  SearchHistoryRangeDto,
   TimeSearchHistoryRangeDto,
 } from '../../../common/dto/history-range.dto';
 import { IsDecimalString } from '../../../common/dto/decimal-string.validator';
@@ -72,7 +73,7 @@ export class IncomeExpenseHistoryDto extends HistoryRangeDto {
   @IsOptional() @IsIn(['INCOME', 'EXPENSE']) kind?: 'INCOME' | 'EXPENSE';
 }
 
-export class ConsignmentListDto extends TimeSearchHistoryRangeDto {
+export class ConsignmentListDto extends SearchHistoryRangeDto {
   @IsOptional() @IsIn(['HELD', 'RETURNED']) status?: 'HELD' | 'RETURNED';
 }
 

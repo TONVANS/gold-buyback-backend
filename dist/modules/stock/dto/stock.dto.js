@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.UpdateOldLedgerRowDto = exports.UpdateOldTypeBalanceDto = exports.UpdateSkuBalanceDto = exports.UpdateStockMovementDto = exports.CancelHandoverDto = exports.UpdateHandoverDto = exports.CreateHandoverDto = exports.HandoverTypeLineDto = exports.HandoverQueryDto = exports.FactoryTrackingQueryDto = exports.FactoryAssessmentDto = exports.ReviewStockDto = exports.CreateTransferDto = exports.CreateStockOutDto = exports.CreateStockInDto = exports.StockLineDto = exports.StockOldHistoryQueryDto = exports.StockNewHistoryQueryDto = void 0;
+exports.CreateOldGoldTransferDto = exports.OldGoldReceivedHistoryQueryDto = exports.OldGoldTransferQueryDto = exports.UpdateOldLedgerRowDto = exports.UpdateOldTypeBalanceDto = exports.UpdateSkuBalanceDto = exports.UpdateStockMovementDto = exports.CancelHandoverDto = exports.UpdateHandoverDto = exports.CreateHandoverDto = exports.HandoverTypeLineDto = exports.HandoverQueryDto = exports.FactoryTrackingQueryDto = exports.FactoryAssessmentDto = exports.ReviewStockDto = exports.CreateTransferDto = exports.CreateStockOutDto = exports.CreateStockInDto = exports.StockLineDto = exports.StockOldHistoryQueryDto = exports.StockNewHistoryQueryDto = void 0;
 const openapi = require("@nestjs/swagger");
 const class_validator_1 = require("class-validator");
 const class_transformer_1 = require("class-transformer");
@@ -585,4 +585,73 @@ __decorate([
     (0, decimal_string_validator_1.IsDecimalString)({ labelLo: 'ຕົ້ນທຶນ' }),
     __metadata("design:type", String)
 ], UpdateOldLedgerRowDto.prototype, "totalCost", void 0);
+class OldGoldTransferQueryDto extends history_range_dto_1.HistoryRangeDto {
+    goldTypeId;
+    q;
+    static _OPENAPI_METADATA_FACTORY() {
+        return { goldTypeId: { required: false, type: () => String }, q: { required: false, type: () => String, maxLength: 100 } };
+    }
+}
+exports.OldGoldTransferQueryDto = OldGoldTransferQueryDto;
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], OldGoldTransferQueryDto.prototype, "goldTypeId", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(100, { message: 'ຄຳຄົ້ນຫາຍາວເກີນ 100 ຕົວ' }),
+    __metadata("design:type", String)
+], OldGoldTransferQueryDto.prototype, "q", void 0);
+class OldGoldReceivedHistoryQueryDto extends history_range_dto_1.TimeSearchHistoryRangeDto {
+    sourceType;
+    goldTypeId;
+    static _OPENAPI_METADATA_FACTORY() {
+        return { sourceType: { required: false, enum: ["BUYBACK", "EXCHANGE"], enum: ['BUYBACK', 'EXCHANGE'] }, goldTypeId: { required: false, type: () => String } };
+    }
+}
+exports.OldGoldReceivedHistoryQueryDto = OldGoldReceivedHistoryQueryDto;
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ enum: ['BUYBACK', 'EXCHANGE'], description: 'ແຫຼ່ງທີ່ມາ (Buyback / ປ່ຽນເປັນເງິນ)' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, history_range_dto_1.BlankIsAbsent)(),
+    (0, class_validator_1.IsIn)(['BUYBACK', 'EXCHANGE']),
+    __metadata("design:type", String)
+], OldGoldReceivedHistoryQueryDto.prototype, "sourceType", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'ປະເພດຄຳ ID' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, history_range_dto_1.BlankIsAbsent)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], OldGoldReceivedHistoryQueryDto.prototype, "goldTypeId", void 0);
+class CreateOldGoldTransferDto {
+    fromGoldTypeId;
+    toGoldTypeId;
+    weightG;
+    note;
+    static _OPENAPI_METADATA_FACTORY() {
+        return { fromGoldTypeId: { required: true, type: () => String }, toGoldTypeId: { required: true, type: () => String }, weightG: { required: true, type: () => String }, note: { required: false, type: () => String, maxLength: 500 } };
+    }
+}
+exports.CreateOldGoldTransferDto = CreateOldGoldTransferDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], CreateOldGoldTransferDto.prototype, "fromGoldTypeId", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], CreateOldGoldTransferDto.prototype, "toGoldTypeId", void 0);
+__decorate([
+    (0, decimal_string_validator_1.IsDecimalString)({ labelLo: 'ນ້ຳໜັກທີ່ຕ້ອງການປ່ຽນ' }),
+    __metadata("design:type", String)
+], CreateOldGoldTransferDto.prototype, "weightG", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(500, { message: 'ໝາຍເຫດຍາວເກີນ 500 ຕົວ' }),
+    __metadata("design:type", String)
+], CreateOldGoldTransferDto.prototype, "note", void 0);
 //# sourceMappingURL=stock.dto.js.map

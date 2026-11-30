@@ -270,7 +270,7 @@ let LedgerService = class LedgerService {
             this.prisma.goldApArLedger.findMany({
                 where,
                 include: { partner: true },
-                orderBy: [{ businessDate: 'desc' }, { sequence: 'desc' }],
+                orderBy: [{ businessDate: 'desc' }, { createdAt: 'desc' }, { sequence: 'desc' }],
                 skip: range.skip,
                 take: range.take,
             }),
@@ -464,7 +464,10 @@ let LedgerService = class LedgerService {
         const dayIds = days.map((d) => d.id);
         const [oldRows, newRows] = await Promise.all([
             this.prisma.stockOldTypeBalance.findMany({
-                where: { businessDayId: { in: dayIds } },
+                where: {
+                    businessDayId: { in: dayIds },
+                    goldType: { isStockType: true, deletedAt: null },
+                },
                 select: { businessDayId: true, openingWeightG: true, closingWeightG: true },
             }),
             this.prisma.stockNewSkuBalance.findMany({

@@ -143,21 +143,51 @@ export class FeesService {
     const tier = await this.prisma.weightTier.findUnique({ where: { code: dto.tierCode } });
     if (!tier) throw new NotFoundException('ບໍ່ພົບນ້ຳໜັກ SKU ທີ່ເລືອກ');
 
-    const created = await this.prisma.jewelryConversionFee.create({
-      data: {
-        tierCode: dto.tierCode,
-        weightG: this.toDecimal(dto.weightG, 'ນ້ຳໜັກ', false),
-        feeGoodShape: this.toDecimal(dto.feeGoodShape, 'ຄ່າປ່ຽນຮູບປະພັນດີ'),
-        feeDamagedShape: this.toDecimal(dto.feeDamagedShape, 'ຄ່າປ່ຽນເສຍຮູບ'),
-        createdById: actorId,
-      },
-    });
+    const weightG = this.toDecimal(dto.weightG, 'ນ້ຳໜັກ', false);
+    const feeGoodShape = this.toDecimal(dto.feeGoodShape, 'ຄ່າປ່ຽນຮູບປະພັນດີ');
+    const feeDamagedShape = this.toDecimal(dto.feeDamagedShape, 'ຄ່າປ່ຽນເສຍຮູບ');
 
-    await this.audit.record({
-      actorId, action: 'UPDATE', entity: 'JewelryConversionFee', entityId: created.id,
-      after: created, summary: `ອັບເດດຄ່າປ່ຽນຮູບປະພັນ ${tier.labelLo}`,
+    return this.prisma.$transaction(async (tx) => {
+      const previous = await tx.jewelryConversionFee.findFirst({
+        where: { tierCode: dto.tierCode },
+        orderBy: { effectiveAt: 'desc' },
+      });
+      const activePrevious = previous && previous.deletedAt === null ? previous : null;
+
+      const created = await tx.jewelryConversionFee.create({
+        data: {
+          tierCode: dto.tierCode,
+          weightG,
+          feeGoodShape,
+          feeDamagedShape,
+          createdById: actorId,
+        },
+      });
+
+      const snapshot = (row: typeof created) => ({
+        id: row.id,
+        tierCode: row.tierCode,
+        tierLabel: tier.labelLo,
+        weightG: row.weightG.toFixed(),
+        feeGoodShape: row.feeGoodShape.toFixed(),
+        feeDamagedShape: row.feeDamagedShape.toFixed(),
+        effectiveAt: row.effectiveAt,
+      });
+
+      await this.audit.record(
+        {
+          actorId,
+          action: activePrevious ? 'UPDATE' : 'CREATE',
+          entity: 'JewelryConversionFee',
+          entityId: created.id,
+          before: activePrevious ? snapshot(activePrevious) : null,
+          after: snapshot(created),
+          summary: `${activePrevious ? 'ອັບເດດ' : 'ເພີ່ມ'}ຄ່າປ່ຽນຮູບປະພັນ ${tier.labelLo}`,
+        },
+        tx,
+      );
+      return created;
     });
-    return created;
   }
 
   // --- §3.4 ຄ່າປ່ຽນຄຳແທ່ງ ---------------------------------------------------
@@ -218,19 +248,48 @@ export class FeesService {
   }
 
   async upsertBarFee(dto: UpsertBarFeeDto, actorId: string) {
-    const created = await this.prisma.barConversionFee.create({
-      data: {
-        weightG: this.toDecimal(dto.weightG, 'ນ້ຳໜັກ', false),
-        barToJewelry: this.toDecimal(dto.barToJewelry, 'ຄຳແທ່ງ-ຮູບປະພັນ'),
-        barToBar: this.toDecimal(dto.barToBar, 'ຄຳແທ່ງ-ຄຳແທ່ງ'),
-        createdById: actorId,
-      },
+    const weightG = this.toDecimal(dto.weightG, 'ນ້ຳໜັກ', false);
+    const barToJewelry = this.toDecimal(dto.barToJewelry, 'ຄຳແທ່ງ-ຮູບປະພັນ');
+    const barToBar = this.toDecimal(dto.barToBar, 'ຄຳແທ່ງ-ຄຳແທ່ງ');
+
+    return this.prisma.$transaction(async (tx) => {
+      const previous = await tx.barConversionFee.findFirst({
+        where: { weightG },
+        orderBy: { effectiveAt: 'desc' },
+      });
+      const activePrevious = previous && previous.deletedAt === null ? previous : null;
+
+      const created = await tx.barConversionFee.create({
+        data: {
+          weightG,
+          barToJewelry,
+          barToBar,
+          createdById: actorId,
+        },
+      });
+
+      const snapshot = (row: typeof created) => ({
+        id: row.id,
+        weightG: row.weightG.toFixed(),
+        barToJewelry: row.barToJewelry.toFixed(),
+        barToBar: row.barToBar.toFixed(),
+        effectiveAt: row.effectiveAt,
+      });
+
+      await this.audit.record(
+        {
+          actorId,
+          action: activePrevious ? 'UPDATE' : 'CREATE',
+          entity: 'BarConversionFee',
+          entityId: created.id,
+          before: activePrevious ? snapshot(activePrevious) : null,
+          after: snapshot(created),
+          summary: `${activePrevious ? 'ອັບເດດ' : 'ເພີ່ມ'}ຄ່າປ່ຽນຄຳແທ່ງ ${created.weightG.toFixed()} g`,
+        },
+        tx,
+      );
+      return created;
     });
-    await this.audit.record({
-      actorId, action: 'UPDATE', entity: 'BarConversionFee', entityId: created.id,
-      after: created, summary: `ອັບເດດຄ່າປ່ຽນຄຳແທ່ງ ${created.weightG.toFixed()} g`,
-    });
-    return created;
   }
 
   // --- §3.4 ຄ່າອ່ອນ ---------------------------------------------------------
@@ -244,14 +303,37 @@ export class FeesService {
   }
 
   async updateSoftGoldFee(dto: UpdateSoftGoldFeeDto, actorId: string) {
-    const created = await this.prisma.softGoldFeeSnapshot.create({
-      data: { value: this.toDecimal(dto.value, 'ຄ່າຄຳອ່ອນ'), createdById: actorId },
+    const value = this.toDecimal(dto.value, 'ຄ່າຄຳອ່ອນ');
+
+    return this.prisma.$transaction(async (tx) => {
+      const previous = await tx.softGoldFeeSnapshot.findFirst({
+        orderBy: { effectiveAt: 'desc' },
+      });
+
+      const created = await tx.softGoldFeeSnapshot.create({
+        data: { value, createdById: actorId },
+      });
+
+      const snapshot = (row: typeof created) => ({
+        id: row.id,
+        value: row.value.toFixed(),
+        effectiveAt: row.effectiveAt,
+      });
+
+      await this.audit.record(
+        {
+          actorId,
+          action: previous ? 'UPDATE' : 'CREATE',
+          entity: 'SoftGoldFeeSnapshot',
+          entityId: created.id,
+          before: previous ? snapshot(previous) : null,
+          after: snapshot(created),
+          summary: `ອັບເດດຄ່າອ່ອນ = ${created.value.toFixed(0)}`,
+        },
+        tx,
+      );
+      return created;
     });
-    await this.audit.record({
-      actorId, action: 'UPDATE', entity: 'SoftGoldFeeSnapshot', entityId: created.id,
-      after: created, summary: `ອັບເດດຄ່າອ່ອນ = ${created.value.toFixed(0)}`,
-    });
-    return created;
   }
 
   async softGoldFeeHistory(limit = 30) {

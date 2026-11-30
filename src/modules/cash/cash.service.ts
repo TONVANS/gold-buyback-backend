@@ -26,8 +26,8 @@ const D = (value: Decimal) => new Prisma.Decimal(value.toFixed());
 const CURRENCIES: Currency[] = ['LAK', 'THB', 'USD'];
 
 /** Counter transactions that settle inside a cashier shift wallet rather than directly against Module Cash. */
-const COUNTER_WALLET_REFS = ['Buyback', 'GoldExchange', 'GoldCredit'];
-const WALLET_HISTORY_REFS = ['CashRequest', 'GoldCredit', 'Buyback', 'GoldExchange', 'ShiftClose'];
+const COUNTER_WALLET_REFS = ['Buyback', 'GoldExchange', 'GoldCredit', 'ShiftCarryOver'];
+const WALLET_HISTORY_REFS = ['CashRequest', 'GoldCredit', 'Buyback', 'GoldExchange', 'ShiftClose', 'ShiftCarryOver'];
 const MODULE_CASH_SCOPE: Prisma.CashTransactionWhereInput = {
   OR: [
     { shiftId: null },
@@ -332,7 +332,10 @@ export class CashService {
   async listRequests(status?: 'PENDING' | 'APPROVED' | 'REJECTED' | 'COMPLETED') {
     const rows = await this.prisma.cashRequest.findMany({
       where: { deletedAt: null, ...(status ? { status } : {}) },
-      include: { lines: true, shift: { include: { user: true } } },
+      include: {
+        lines: true,
+        shift: { include: { user: { select: { id: true, fullName: true, role: true } } } },
+      },
       orderBy: { createdAt: 'desc' },
       take: 200,
     });
@@ -729,12 +732,27 @@ export class CashService {
    */
   async walletHistory(userId: string, query: HistoryRangeDto, user?: AuthenticatedUser) {
     const range = this.range.resolve(query, user);
-    const shift = await this.prisma.shift.findFirst({
-      where: { userId, closedAt: null, status: 'OPEN' },
-      orderBy: { openedAt: 'desc' },
-      select: { id: true },
+    const day = await this.businessDay.current();
+    const todayShift = await this.prisma.shift.findUnique({
+      where: { userId_businessDayId: { userId, businessDayId: day.id } },
+      select: { id: true, status: true },
     });
-    if (!shift) {
+
+    let shiftIds: string[] = [];
+    if (todayShift) {
+      if (todayShift.status !== 'OPEN') {
+        return this.range.page([], 0, range);
+      }
+      shiftIds = [todayShift.id];
+    } else {
+      const priorOpenShifts = await this.prisma.shift.findMany({
+        where: { userId, closedAt: null, status: 'OPEN', businessDayId: { not: day.id } },
+        select: { id: true },
+      });
+      shiftIds = priorOpenShifts.map((s) => s.id);
+    }
+
+    if (shiftIds.length === 0) {
       return this.range.page([], 0, range);
     }
 
@@ -742,7 +760,7 @@ export class CashService {
       query.from_date ?? query.fromDate ?? query.to_date ?? query.toDate,
     );
     const where: Prisma.CashTransactionWhereInput = {
-      shiftId: shift.id,
+      shiftId: shiftIds.length === 1 ? shiftIds[0] : { in: shiftIds },
       deletedAt: null,
       refType: { in: WALLET_HISTORY_REFS },
       ...(hasDateFilter ? { createdAt: HistoryRangeService.window(range) } : {}),
@@ -767,41 +785,110 @@ export class CashService {
     return this.range.page(enriched, total, range);
   }
 
+  private emptyWalletBalances() {
+    return CURRENCIES.map((currency) => ({
+      currency,
+      inflow: '0',
+      outflow: '0',
+      balance: '0',
+      reserved: '0',
+      available: '0',
+    }));
+  }
+
   async walletBalance(userId: string) {
-    const shift = await this.prisma.shift.findFirst({
-      where: { userId, closedAt: null, status: 'OPEN' },
-      orderBy: { openedAt: 'desc' },
+    const day = await this.businessDay.current();
+    const todayShift = await this.prisma.shift.findUnique({
+      where: { userId_businessDayId: { userId, businessDayId: day.id } },
     });
-    if (!shift) {
+
+    if (todayShift) {
+      if (todayShift.status !== 'OPEN') {
+        return {
+          shiftId: null as string | null,
+          openedAt: null as Date | null,
+          hasUnclosedPriorShift: false,
+          balances: this.emptyWalletBalances(),
+        };
+      }
+
+      const [balances, reserved] = await Promise.all([
+        this.calculateShiftWalletBalance(todayShift.id, this.prisma),
+        this.reservedShiftWalletFunds(todayShift.id),
+      ]);
+
       return {
-        shiftId: null as string | null,
-        openedAt: null as Date | null,
-        balances: CURRENCIES.map((currency) => ({
-          currency,
-          inflow: '0',
-          outflow: '0',
-          balance: '0',
-          reserved: '0',
-          available: '0',
-        })),
+        shiftId: todayShift.id,
+        openedAt: todayShift.openedAt,
+        hasUnclosedPriorShift: false,
+        balances: balances.map((b) => {
+          const resAmt = reserved[b.currency] ?? dec(0);
+          const available = dec(b.balance).minus(resAmt);
+          return {
+            ...b,
+            reserved: resAmt.toFixed(),
+            available: available.toFixed(),
+          };
+        }),
       };
     }
 
-    const [balances, reserved] = await Promise.all([
-      this.calculateShiftWalletBalance(shift.id, this.prisma),
-      this.reservedShiftWalletFunds(shift.id),
-    ]);
+    // ຖ້າຍັງບໍ່ໄດ້ເປີດກະມື້ນີ້ ແຕ່ມີກະກ່ອນໜ້າທີ່ລືມກົດ "ປິດກະ" (ຍັງ OPEN),
+    // ສະແດງຍອດຄົງເຫຼືອທີ່ລໍຖ້າຍົກມາກະມື້ນີ້ໃຫ້ຜູ້ໃຊ້ເຫັນກ່ອນເປີດກະ.
+    const priorOpenShifts = await this.prisma.shift.findMany({
+      where: { userId, closedAt: null, status: 'OPEN', businessDayId: { not: day.id } },
+      orderBy: { openedAt: 'asc' },
+      select: { id: true },
+    });
+
+    if (priorOpenShifts.length === 0) {
+      return {
+        shiftId: null as string | null,
+        openedAt: null as Date | null,
+        hasUnclosedPriorShift: false,
+        balances: this.emptyWalletBalances(),
+      };
+    }
+
+    const totals = new Map<
+      Currency,
+      { inflow: Decimal; outflow: Decimal; balance: Decimal; reserved: Decimal }
+    >(
+      CURRENCIES.map((c) => [
+        c,
+        { inflow: dec(0), outflow: dec(0), balance: dec(0), reserved: dec(0) },
+      ]),
+    );
+
+    await Promise.all(
+      priorOpenShifts.map(async (shift) => {
+        const [balances, reserved] = await Promise.all([
+          this.calculateShiftWalletBalance(shift.id, this.prisma),
+          this.reservedShiftWalletFunds(shift.id),
+        ]);
+        for (const b of balances) {
+          const acc = totals.get(b.currency)!;
+          acc.inflow = acc.inflow.plus(dec(b.inflow));
+          acc.outflow = acc.outflow.plus(dec(b.outflow));
+          acc.balance = acc.balance.plus(dec(b.balance));
+          acc.reserved = acc.reserved.plus(reserved[b.currency] ?? dec(0));
+        }
+      }),
+    );
 
     return {
-      shiftId: shift.id,
-      openedAt: shift.openedAt,
-      balances: balances.map((b) => {
-        const resAmt = reserved[b.currency] ?? dec(0);
-        const available = dec(b.balance).minus(resAmt);
+      shiftId: null as string | null,
+      openedAt: null as Date | null,
+      hasUnclosedPriorShift: true,
+      balances: CURRENCIES.map((currency) => {
+        const acc = totals.get(currency)!;
         return {
-          ...b,
-          reserved: resAmt.toFixed(),
-          available: available.toFixed(),
+          currency,
+          inflow: acc.inflow.toFixed(),
+          outflow: acc.outflow.toFixed(),
+          balance: acc.balance.toFixed(),
+          reserved: acc.reserved.toFixed(),
+          available: acc.balance.minus(acc.reserved).toFixed(),
         };
       }),
     };

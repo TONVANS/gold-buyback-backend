@@ -74,8 +74,9 @@ let CatalogController = class CatalogController {
     deleteCabinet(id, user) {
         return this.catalog.deleteCabinet(id, user.id);
     }
-    partners(direction, withActor) {
-        return this.catalog.listPartners(direction, withActor === 'true');
+    partners(direction, withActor, tracksCashApAr) {
+        const cashFilter = tracksCashApAr === 'true' ? true : tracksCashApAr === 'false' ? false : undefined;
+        return this.catalog.listPartners(direction, withActor === 'true', cashFilter);
     }
     createPartner(dto, user) {
         return this.catalog.createPartner(dto, user.id);
@@ -250,12 +251,14 @@ __decorate([
 __decorate([
     openapi.ApiQuery({ name: "direction", required: false }),
     openapi.ApiQuery({ name: "withActor", required: false }),
+    openapi.ApiQuery({ name: "tracksCashApAr", required: false }),
     (0, common_1.Get)('partners'),
     openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Query)('direction')),
     __param(1, (0, common_1.Query)('withActor')),
+    __param(2, (0, common_1.Query)('tracksCashApAr')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:paramtypes", [String, String, String]),
     __metadata("design:returntype", void 0)
 ], CatalogController.prototype, "partners", null);
 __decorate([

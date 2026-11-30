@@ -257,19 +257,20 @@ async function seedGoldTypesAndItems() {
 }
 
 /**
- * ແຫຼ່ງຮັບເຂົ້າ / ແຫຼ່ງສົ່ງອອກ (TOR §7.1, §7.2, §8).
+ * ແຫຼ່ງຮັບເຂົ້າ / ແຫຼ່ງສົ່ງອອກ (TOR §7.1, §7.2, §8, §9).
  * `tracksGoldApAr` marks the partners whose movements post to AP/AR (GOLD).
+ * `tracksCashApAr` marks the partners tracked in AP/AR (Cash).
  */
 async function seedPartnerSources() {
   const partners = [
-    { code: 'EASY', nameLo: 'EASY', direction: 'IN' as const, type: 'SUPPLIER' as const, tracksGoldApAr: true, sortOrder: 1 },
-    { code: 'FACTORY', nameLo: 'FACTORY', direction: 'BOTH' as const, type: 'FACTORY' as const, tracksGoldApAr: true, sortOrder: 2 },
-    { code: 'OUTSOURCE_SMITH', nameLo: 'ຊ່າງນອກ', direction: 'BOTH' as const, type: 'SMITH' as const, tracksGoldApAr: true, sortOrder: 3 },
-    { code: 'OTHER', nameLo: 'ອື່ນໆ', direction: 'BOTH' as const, type: 'INTERNAL' as const, tracksGoldApAr: true, sortOrder: 4 },
-    { code: 'CABINET', nameLo: 'ຕູ້ເຄື່ອງ', direction: 'OUT' as const, type: 'INTERNAL' as const, tracksGoldApAr: false, sortOrder: 5 },
-    { code: 'WHOLESALES', nameLo: 'WHOLESALES', direction: 'OUT' as const, type: 'SUPPLIER' as const, tracksGoldApAr: false, sortOrder: 6 },
-    { code: 'WITHDRAW', nameLo: 'WITHDRAW', direction: 'OUT' as const, type: 'INTERNAL' as const, tracksGoldApAr: true, sortOrder: 7 },
-    { code: 'CASHIER', nameLo: 'Cashier', direction: 'IN' as const, type: 'INTERNAL' as const, tracksGoldApAr: false, sortOrder: 8 },
+    { code: 'EASY', nameLo: 'EASY', direction: 'IN' as const, type: 'SUPPLIER' as const, tracksGoldApAr: true, tracksCashApAr: true, sortOrder: 1 },
+    { code: 'FACTORY', nameLo: 'FACTORY', direction: 'BOTH' as const, type: 'FACTORY' as const, tracksGoldApAr: true, tracksCashApAr: true, sortOrder: 2 },
+    { code: 'OUTSOURCE_SMITH', nameLo: 'ຊ່າງນອກ', direction: 'BOTH' as const, type: 'SMITH' as const, tracksGoldApAr: true, tracksCashApAr: true, sortOrder: 3 },
+    { code: 'OTHER', nameLo: 'ອື່ນໆ', direction: 'BOTH' as const, type: 'INTERNAL' as const, tracksGoldApAr: true, tracksCashApAr: true, sortOrder: 4 },
+    { code: 'CABINET', nameLo: 'ຕູ້ເຄື່ອງ', direction: 'OUT' as const, type: 'INTERNAL' as const, tracksGoldApAr: false, tracksCashApAr: false, sortOrder: 5 },
+    { code: 'WHOLESALES', nameLo: 'WHOLESALES', direction: 'OUT' as const, type: 'SUPPLIER' as const, tracksGoldApAr: false, tracksCashApAr: true, sortOrder: 6 },
+    { code: 'WITHDRAW', nameLo: 'WITHDRAW', direction: 'OUT' as const, type: 'INTERNAL' as const, tracksGoldApAr: true, tracksCashApAr: false, sortOrder: 7 },
+    { code: 'CASHIER', nameLo: 'Cashier', direction: 'IN' as const, type: 'INTERNAL' as const, tracksGoldApAr: false, tracksCashApAr: false, sortOrder: 8 },
   ];
   for (const p of partners) {
     await prisma.partnerSource.upsert({ where: { code: p.code }, update: p, create: p });

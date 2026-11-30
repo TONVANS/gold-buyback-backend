@@ -28,6 +28,9 @@ import {
   UpdateSkuBalanceDto,
   UpdateOldTypeBalanceDto,
   UpdateOldLedgerRowDto,
+  OldGoldTransferQueryDto,
+  OldGoldReceivedHistoryQueryDto,
+  CreateOldGoldTransferDto,
   StockNewHistoryQueryDto,
   StockOldHistoryQueryDto,
 } from './dto/stock.dto';
@@ -209,6 +212,37 @@ export class StockController {
   @Get('old-gold-summary')
   oldGoldSummary() {
     return this.stock.oldGoldSummary();
+  }
+
+  @Get('old-gold/received-history')
+  oldGoldReceivedHistory(
+    @Query() query: OldGoldReceivedHistoryQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.stock.oldGoldReceivedHistory(query, user);
+  }
+
+  /* ---- §4.2 ປ່ຽນປະເພດຄຳເກົ່າ (ກ່ອນມອບເຂົ້າສາງ) ---- */
+
+  @Get('old-gold-transfers')
+  listOldGoldTransfers(
+    @Query() query: OldGoldTransferQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.stock.listOldGoldTransfers(query, user);
+  }
+
+  @Roles('PAYMENT', 'ADMIN', 'MANAGER')
+  @RequiresOpenShift()
+  @Post('old-gold-transfers')
+  createOldGoldTransfer(
+    @Body() dto: CreateOldGoldTransferDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: any,
+  ) {
+    const shiftId = req.shift?.id as string | undefined;
+    if (!shiftId) throw new BadRequestException('ຕ້ອງເປີດກະກ່ອນປ່ຽນປະເພດຄຳ');
+    return this.stock.transferOldGold(dto, user, shiftId);
   }
 
   /* ---- §4.2 ມອບຄຳລະຫວ່າງມື້ ---- */

@@ -307,7 +307,10 @@ export class AdminService {
 
       // §7.2 — per-ປະເພດຄຳ weight and cost carry forward.
       const typeBalances = await tx.stockOldTypeBalance.findMany({
-        where: { businessDayId: today.id },
+        where: {
+          businessDayId: today.id,
+          goldType: { isStockType: true, deletedAt: null, isActive: true },
+        },
       });
       for (const balance of typeBalances) {
         await tx.stockOldTypeBalance.upsert({

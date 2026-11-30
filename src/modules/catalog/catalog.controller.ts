@@ -125,8 +125,14 @@ export class CatalogController {
   }
 
   @Get('partners')
-  partners(@Query('direction') direction?: 'IN' | 'OUT', @Query('withActor') withActor?: string) {
-    return this.catalog.listPartners(direction, withActor === 'true');
+  partners(
+    @Query('direction') direction?: 'IN' | 'OUT',
+    @Query('withActor') withActor?: string,
+    @Query('tracksCashApAr') tracksCashApAr?: string,
+  ) {
+    const cashFilter =
+      tracksCashApAr === 'true' ? true : tracksCashApAr === 'false' ? false : undefined;
+    return this.catalog.listPartners(direction, withActor === 'true', cashFilter);
   }
 
   @Roles('ADMIN', 'MANAGER')

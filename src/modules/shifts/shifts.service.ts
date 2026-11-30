@@ -14,6 +14,7 @@ import { BusinessDayService } from '../../common/services/business-day.service';
 import { StockLedgerService } from '../../common/services/stock-ledger.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CashService } from '../cash/cash.service';
+import { StockService } from '../stock/stock.service';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import type { CloseShiftDto, ReviewShiftDto } from './dto/shift.dto';
 
@@ -35,6 +36,7 @@ export class ShiftsService {
     private readonly notifications: NotificationsService,
     private readonly stockLedger: StockLedgerService,
     private readonly cash: CashService,
+    private readonly stock: StockService,
   ) {}
 
   /** The caller's shift for today, if any. */
@@ -46,28 +48,173 @@ export class ShiftsService {
     });
   }
 
+  private formatBusinessDate(date: Date): string {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(date.getUTCDate())}/${pad(date.getUTCMonth() + 1)}/${date.getUTCFullYear()}`;
+  }
+
+  /**
+   * ຖ້າຜູ້ໃຊ້ລືມກົດ "ປິດກະ" ໃນມື້ກ່ອນໜ້າ, ເມື່ອເປີດກະໃໝ່ໃນມື້ຖັດໄປ
+   * ຍອດເງິນຄົງເຫຼືອໃນກະເປົ໋າຈະຖືກຍົກມາໃສ່ກະໃໝ່ອັດຕະໂນມັດ ແລະ ປິດກະເກົ່າລົງ
+   * ເພື່ອບໍ່ໃຫ້ຍອດຕົກຄ້າງ ຫຼື ນັບຊ້ຳ.
+   */
+  private async carryOverUnclosedShifts(
+    tx: Prisma.TransactionClient,
+    user: AuthenticatedUser,
+    newShift: { id: string },
+    todayBusinessDayId: string,
+  ): Promise<Array<{ shiftId: string; date: string; balances: Array<{ currency: string; amount: string }> }>> {
+    const priorOpenShifts = await tx.shift.findMany({
+      where: {
+        userId: user.id,
+        id: { not: newShift.id },
+        status: 'OPEN',
+        closedAt: null,
+      },
+      include: { businessDay: { select: { date: true } } },
+      orderBy: { openedAt: 'asc' },
+    });
+
+    const carriedFrom: Array<{
+      shiftId: string;
+      date: string;
+      balances: Array<{ currency: string; amount: string }>;
+    }> = [];
+
+    for (const oldShift of priorOpenShifts) {
+      await tx.$queryRaw`SELECT id FROM shifts WHERE id = ${oldShift.id} FOR UPDATE`;
+      const freshOldShift = await tx.shift.findUnique({
+        where: { id: oldShift.id },
+        select: { id: true, status: true, closedAt: true, note: true, businessDayId: true },
+      });
+      if (!freshOldShift || freshOldShift.status !== 'OPEN' || freshOldShift.closedAt !== null) {
+        continue;
+      }
+
+      const oldDateStr = this.formatBusinessDate(oldShift.businessDay.date);
+      const oldBalances = await this.cash.calculateShiftWalletBalance(oldShift.id, tx);
+      const movedLines: Array<{ currency: string; amount: string }> = [];
+
+      for (const b of oldBalances) {
+        const amt = dec(b.balance);
+        if (amt.eq(0)) continue;
+
+        const isPositive = amt.gt(0);
+        const absDecimal = new Prisma.Decimal(amt.abs().toFixed());
+
+        await tx.cashTransaction.create({
+          data: {
+            businessDayId: freshOldShift.businessDayId,
+            shiftId: oldShift.id,
+            type: isPositive ? 'OUT' : 'IN',
+            currency: b.currency,
+            amount: absDecimal,
+            refType: 'ShiftCarryOver',
+            refId: newShift.id,
+            note: `ຍົກຍອດໄປກະໃໝ່ (ວັນທີ ${oldDateStr})`,
+            createdById: user.id,
+          },
+        });
+
+        await tx.cashTransaction.create({
+          data: {
+            businessDayId: todayBusinessDayId,
+            shiftId: newShift.id,
+            type: isPositive ? 'IN' : 'OUT',
+            currency: b.currency,
+            amount: absDecimal,
+            refType: 'ShiftCarryOver',
+            refId: oldShift.id,
+            note: `ຍອດຍົກມາຈາກກະວັນທີ ${oldDateStr} (ບໍ່ໄດ້ປິດກະ)`,
+            createdById: user.id,
+          },
+        });
+
+        movedLines.push({ currency: b.currency, amount: amt.toFixed() });
+      }
+
+      // ຍ້າຍຄຳຮ້ອງ ເບີກ/ມອບເງິນ ທີ່ຍັງລໍຖ້າອະນຸມັດ ຫຼື ລໍຖ້າຢືນຢັນ Completed ມາກະໃໝ່
+      await tx.cashRequest.updateMany({
+        where: {
+          shiftId: oldShift.id,
+          status: { in: ['PENDING', 'APPROVED'] },
+          deletedAt: null,
+        },
+        data: { shiftId: newShift.id },
+      });
+
+      const autoNote = 'ປິດກະອັດຕະໂນມັດ — ຍົກຍອດຄົງເຫຼືອໄປກະວັນຖັດໄປ';
+      await tx.shift.update({
+        where: { id: oldShift.id },
+        data: {
+          status: 'CLOSED',
+          closedAt: new Date(),
+          note: freshOldShift.note ? `${freshOldShift.note} · ${autoNote}` : autoNote,
+        },
+      });
+
+      await this.audit.record(
+        {
+          actorId: user.id,
+          action: 'UPDATE',
+          entity: 'Shift',
+          entityId: oldShift.id,
+          before: { status: freshOldShift.status },
+          after: { status: 'CLOSED', carriedToShiftId: newShift.id, balances: movedLines },
+          summary: `ປິດກະວັນທີ ${oldDateStr} ອັດຕະໂນມັດ ແລະ ຍົກຍອດໄປກະໃໝ່`,
+        },
+        tx,
+      );
+
+      carriedFrom.push({
+        shiftId: oldShift.id,
+        date: oldDateStr,
+        balances: movedLines,
+      });
+    }
+
+    return carriedFrom;
+  }
+
   async open(user: AuthenticatedUser) {
     const day = await this.businessDay.current();
 
-    const existing = await this.prisma.shift.findUnique({
-      where: { userId_businessDayId: { userId: user.id, businessDayId: day.id } },
+    return this.prisma.$transaction(async (tx) => {
+      // Lock ແຖວ user ເພື່ອປ້ອງກັນການກົດເປີດກະຊ້ຳຊ້ອນ ແລະ ການຍົກຍອດຊ້ຳ
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id} FOR UPDATE`;
+
+      const existing = await tx.shift.findUnique({
+        where: { userId_businessDayId: { userId: user.id, businessDayId: day.id } },
+      });
+
+      if (existing) {
+        if (existing.status === 'OPEN') return existing;
+        throw new ConflictException('ທ່ານໄດ້ປິດກະຂອງມື້ນີ້ແລ້ວ ບໍ່ສາມາດເປີດກະໃໝ່ໄດ້');
+      }
+
+      const shift = await tx.shift.create({
+        data: { userId: user.id, businessDayId: day.id, status: 'OPEN' },
+      });
+
+      const carriedFrom = await this.carryOverUnclosedShifts(tx, user, shift, day.id);
+
+      await this.audit.record(
+        {
+          actorId: user.id,
+          action: 'CREATE',
+          entity: 'Shift',
+          entityId: shift.id,
+          ...(carriedFrom.length > 0 ? { after: { carriedFrom } } : {}),
+          summary:
+            carriedFrom.length > 0
+              ? `${user.fullName} ເປີດກະ (ຍົກຍອດຈາກກະກ່ອນໜ້າ)`
+              : `${user.fullName} ເປີດກະ`,
+        },
+        tx,
+      );
+
+      return shift;
     });
-
-    if (existing) {
-      if (existing.status === 'OPEN') return existing;
-      throw new ConflictException('ທ່ານໄດ້ປິດກະຂອງມື້ນີ້ແລ້ວ ບໍ່ສາມາດເປີດກະໃໝ່ໄດ້');
-    }
-
-    const shift = await this.prisma.shift.create({
-      data: { userId: user.id, businessDayId: day.id, status: 'OPEN' },
-    });
-
-    await this.audit.record({
-      actorId: user.id, action: 'CREATE', entity: 'Shift', entityId: shift.id,
-      summary: `${user.fullName} ເປີດກະ`,
-    });
-
-    return shift;
   }
 
   /**
@@ -80,7 +227,36 @@ export class ShiftsService {
     if (!shift) throw new NotFoundException('ຍັງບໍ່ໄດ້ເປີດກະ');
     if (shift.status !== 'OPEN') throw new ConflictException('ກະນີ້ຖືກປິດແລ້ວ');
 
+    const roundLines = dto.goldHandover?.lines ?? [];
+    const boiledIds = dto.goldHandover?.boiledBuybackIds ?? [];
+    const hasGoldHandover = roundLines.length > 0 || boiledIds.length > 0;
+    if (hasGoldHandover && !['PAYMENT', 'ADMIN', 'MANAGER'].includes(user.role)) {
+      throw new ForbiddenException('ມີພຽງພະນັກງານການເງິນ ຫຼື ຜູ້ຈັດການເທົ່ານັ້ນທີ່ມອບຄຳໄດ້');
+    }
+
+    const day = await this.businessDay.current();
+
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (roundLines.length > 0) {
+        await this.stock.createHandoverRoundInTx(
+          tx,
+          { lines: roundLines, note: dto.goldHandover?.note ?? dto.note ?? null },
+          user,
+          shift.id,
+          day.id,
+        );
+      }
+      if (boiledIds.length > 0) {
+        await this.stock.createBoiledHandoverInTx(
+          tx,
+          boiledIds,
+          dto.goldHandover?.note ?? dto.note ?? null,
+          user,
+          shift.id,
+          day.id,
+        );
+      }
+
       // ຄຳນວນຍອດເງິນຄົງເຫຼືອຕົວຈິງໃນກະເປົ໋າ (wallet) ຈາກລະບົບ
       const systemBalances = await this.cash.calculateShiftWalletBalance(shift.id, tx);
       const systemBalanceMap = new Map(
@@ -203,8 +379,9 @@ export class ShiftsService {
           });
         }
 
-        // §4.2 — ຍອດຄຳເກົ່າຄົງເຫຼືອຈະເຂົ້າ Module Stock (OLD) ແຍກຕາມປະເພດຄຳ.
-        await this.postRemainingOldGold(tx, shift.id, day.id, reviewer.id);
+        // §4.2 — ຄຳເກົ່າຈາກ Buyback ແລະ Exchange ຈະຜ່ານໜ້າ "ຄຳເກົ່າທັງໝົດ" (payment/old-gold)
+        // ແລະ ລໍຖ້າ Payment ສົ່ງມອບ (GoldHandover) + ສາງກົດຮັບ ຈຶ່ງຄ່ອຍເຂົ້າ Module Stock (OLD)
+        // (ບໍ່ລົງ Stock (OLD) ອັດຕະໂນມັດຕອນປິດກະ Valuer/Payment ເພື່ອບໍ່ໃຫ້ລົງຊ້ຳ ຫຼື ຂ້າມຂັ້ນຕອນສາງ).
       }
 
       await this.audit.record(
@@ -234,98 +411,6 @@ export class ShiftsService {
     });
 
     return updated;
-  }
-
-  /**
-   * §4.2 — on shift approval, the old gold still on the counter moves into
-   * Stock (OLD), split by ປະເພດຄຳ.
-   *
-   * "Remaining" is what the shift bought back MINUS what was already handed
-   * to the warehouse mid-day (ມອບຄຳລະຫວ່າງມື້), so gold cannot be booked into
-   * the vault twice.
-   */
-  private async postRemainingOldGold(
-    tx: Prisma.TransactionClient,
-    shiftId: string,
-    businessDayId: string,
-    actorId: string,
-  ): Promise<void> {
-    const [buybacks, handovers] = await Promise.all([
-      tx.buyback.findMany({
-        where: { shiftId, status: 'COMPLETED', deletedAt: null },
-        select: {
-          code: true,
-          goldTypeId: true,
-          weightG: true,
-          payableAmount: true,
-          lines: { select: { goldTypeId: true, weightG: true, quantity: true, payableAmount: true } },
-        },
-      }),
-      tx.goldHandover.findMany({
-        where: { shiftId, status: 'APPROVED', deletedAt: null },
-        select: { goldTypeId: true, weightG: true },
-      }),
-    ]);
-
-    if (buybacks.length === 0) return;
-
-    // ບິນ Buyback ທີ່ຖືກຢືນຢັນຜ່ານ BuybackService.confirm() ຖືກລົງ Stock (OLD) ແລ້ວ
-    // ຕອນກົດຢືນຢັນ (`typeLabel = 'Buyback BB-...'`). ຈຶ່ງຂ້າມລາຍການເຫຼົ່ານັ້ນເພື່ອບໍ່ໃຫ້ລົງຊ້ຳ.
-    const alreadyPosted = await tx.stockOldLedger.findMany({
-      where: {
-        deletedAt: null,
-        typeLabel: { in: buybacks.map((b) => `Buyback ${b.code}`) },
-      },
-      select: { typeLabel: true },
-    });
-    const postedLabels = new Set(alreadyPosted.map((r) => r.typeLabel));
-
-    const bought = new Map<string, { weight: Decimal; cost: Decimal }>();
-    for (const row of buybacks) {
-      if (postedLabels.has(`Buyback ${row.code}`)) continue;
-
-      if (row.lines.length > 0) {
-        for (const line of row.lines) {
-          const weight = dec(line.weightG.toFixed()).mul(line.quantity);
-          const current = bought.get(line.goldTypeId) ?? { weight: dec(0), cost: dec(0) };
-          bought.set(line.goldTypeId, {
-            weight: current.weight.plus(weight),
-            cost: current.cost.plus(dec(line.payableAmount.toFixed())),
-          });
-        }
-      } else {
-        const weight = dec(row.weightG.toFixed());
-        const current = bought.get(row.goldTypeId) ?? { weight: dec(0), cost: dec(0) };
-        bought.set(row.goldTypeId, {
-          weight: current.weight.plus(weight),
-          cost: current.cost.plus(dec(row.payableAmount.toFixed())),
-        });
-      }
-    }
-
-    if (bought.size === 0) return;
-
-    for (const row of handovers) {
-      const current = bought.get(row.goldTypeId);
-      if (!current) continue;
-      bought.set(row.goldTypeId, {
-        weight: current.weight.minus(dec(row.weightG.toFixed())),
-        cost: current.cost,
-      });
-    }
-
-    for (const [goldTypeId, totals] of bought) {
-      if (totals.weight.lte(0)) continue;
-      await this.stockLedger.postOld(tx, {
-        goldTypeId,
-        businessDayId,
-        goldInG: totals.weight,
-        priceIn: totals.cost,
-        partnerLabel: 'Cashier',
-        typeLabel: 'ປິດກະ — ຄຳເກົ່າຄົງເຫຼືອ',
-        createdById: actorId,
-      });
-    }
   }
 
   /** Shifts awaiting the Financial Controller (TOR §6 Notification Center). */

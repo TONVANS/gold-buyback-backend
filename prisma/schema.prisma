@@ -517,10 +517,12 @@ model GoldType {
 
   buybacks         Buyback[]
   exchangeOldLines ExchangeOldLine[]
-  oldBalances      StockOldTypeBalance[]
-  oldLedger        StockOldLedger[]
-  handovers        GoldHandover[]
-  movementLines    StockMovementLine[]
+  oldBalances          StockOldTypeBalance[]
+  oldLedger            StockOldLedger[]
+  handovers            GoldHandover[]
+  oldGoldTransfersFrom OldGoldTransfer[] @relation("OldGoldTransferFrom")
+  oldGoldTransfersTo   OldGoldTransfer[] @relation("OldGoldTransferTo")
+  movementLines        StockMovementLine[]
 
   /// ຊື່ຊ້ຳກັນບໍ່ໄດ້: ດັດສະນີ SQL ດິບ `gold_types_name_lo_active_key` ຢູ່ migration
   /// 20261030090000_catalog_name_unique — `lower("nameLo")` + WHERE "deletedAt" IS NULL.
@@ -616,6 +618,8 @@ model PartnerSource {
   type        PartnerType      @default(INTERNAL)
   /// True when gold movements with this partner post to AP/AR (GOLD).
   tracksGoldApAr Boolean       @default(false)
+  /// True when cash obligations with this partner are tracked in AP/AR (Cash).
+  tracksCashApAr Boolean       @default(false)
   sortOrder   Int              @default(0)
   isActive    Boolean          @default(true)
   createdAt   DateTime         @default(now())
@@ -728,6 +732,7 @@ model BusinessDay {
   wacSnapshots      WacSnapshot[]
   incomeExpenses    IncomeExpenseTransaction[]
   goldHandovers     GoldHandover[]
+  oldGoldTransfers  OldGoldTransfer[]
 
   @@index([date])
   @@map("business_days")
@@ -757,6 +762,7 @@ model Shift {
   exchanges        GoldExchange[]
   credits          GoldCredit[]
   handovers        GoldHandover[]
+  oldGoldTransfers OldGoldTransfer[]
 
   @@unique([userId, businessDayId])
   @@index([status])
@@ -1582,6 +1588,34 @@ model GoldHandoverItem {
 
   @@index([handoverId])
   @@map("gold_handover_items")
+}
+
+/// ການໂອນ/ປ່ຽນປະເພດຄຳເກົ່າໃນໜ້າ "ຄຳເກົ່າທັງໝົດ" (ກ່ອນມອບເຂົ້າສາງ),
+/// ເຊັ່ນ: ປ່ຽນ ຄຳດີ (GOOD) -> ຄຳຫຍຸບ (HUMP) 10 g.
+model OldGoldTransfer {
+  id             String    @id @default(cuid())
+  code           String    @unique
+  shiftId        String
+  businessDayId  String
+  fromGoldTypeId String
+  toGoldTypeId   String
+  weightG        Decimal   @db.Decimal(18, 4)
+  cost           Decimal   @default(0) @db.Decimal(18, 4)
+  note           String?
+  createdById    String
+  createdAt      DateTime  @default(now())
+  deletedAt      DateTime?
+
+  shift        Shift       @relation(fields: [shiftId], references: [id])
+  businessDay  BusinessDay @relation(fields: [businessDayId], references: [id])
+  fromGoldType GoldType    @relation("OldGoldTransferFrom", fields: [fromGoldTypeId], references: [id])
+  toGoldType   GoldType    @relation("OldGoldTransferTo", fields: [toGoldTypeId], references: [id])
+
+  @@index([businessDayId])
+  @@index([fromGoldTypeId])
+  @@index([toGoldTypeId])
+  @@index([createdAt])
+  @@map("old_gold_transfers")
 }
 
 // ---------------------------------------------------------------------------
