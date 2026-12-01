@@ -977,6 +977,25 @@ describe('TOR §3.7 — COH and Wealth', () => {
     });
     expect(wealth.totalLak.toNumber()).toBe(1_000_000 + 660_000 + 2_170_000);
   });
+
+  it('adds physical gold stock (new + old) to cash-equivalent gold weight per Excel formula', () => {
+    const wealth = calculateWealth({
+      totalLak: 91_000_000,
+      totalThb: 100_000,
+      totalUsd: 10_000,
+      thbSellRate: 677.3,
+      usdSellRate: 22_294,
+      price1Baht: 45_050_000,
+      newGoldG: 0,
+      oldGoldG: 6.74,
+    });
+    expect(wealth.totalLak.toNumber()).toBe(381_670_000);
+    expect(wealth.cashBaht.toNumber()).toBeCloseTo(8.472142, 5);
+    expect(wealth.cashWeightG.toNumber()).toBeCloseTo(127.082131, 5);
+    expect(wealth.stockGoldG.toNumber()).toBeCloseTo(6.74, 4);
+    expect(wealth.weightG.toNumber()).toBeCloseTo(133.822131, 5);
+    expect(wealth.baht.toNumber()).toBeCloseTo(133.822131 / 15, 5);
+  });
 });
 
 describe('TOR §4.3 — ສະຫຼຸບປະເພດຄຳ averages', () => {

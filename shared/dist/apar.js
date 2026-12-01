@@ -140,16 +140,21 @@ export function goldOnHand(input) {
     return { weightG, baht: weightG.div(GRAMS_PER_BAHT) };
 }
 /**
- * TOR §3.7 Module Wealth — total holdings expressed in LAK and then as the
- * weight of gold they would buy at today's price.
+ * TOR §3.7 Module Wealth — total cash & bank holdings converted to LAK at the
+ * sell rates, expressed as gold weight, then added to actual physical gold stock
+ * (new gold + old gold).
  */
 export function calculateWealth(input) {
     const totalLak = dec(input.totalLak)
         .plus(dec(input.totalThb).mul(dec(input.thbSellRate)))
         .plus(dec(input.totalUsd).mul(dec(input.usdSellRate)));
     const price1Baht = dec(input.price1Baht);
-    const baht = price1Baht.isZero() ? dec(0) : totalLak.div(price1Baht);
-    return { totalLak, weightG: baht.mul(GRAMS_PER_BAHT), baht };
+    const cashBaht = price1Baht.isZero() ? dec(0) : totalLak.div(price1Baht);
+    const cashWeightG = cashBaht.mul(GRAMS_PER_BAHT);
+    const stockGoldG = dec(input.newGoldG ?? 0).plus(dec(input.oldGoldG ?? 0));
+    const weightG = cashWeightG.plus(stockGoldG);
+    const baht = weightG.div(GRAMS_PER_BAHT);
+    return { totalLak, cashBaht, cashWeightG, stockGoldG, weightG, baht };
 }
 /**
  * TOR §4.3 averages.

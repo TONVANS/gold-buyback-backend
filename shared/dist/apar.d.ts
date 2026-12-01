@@ -147,18 +147,30 @@ export interface WealthInput {
     totalUsd: Numeric;
     thbSellRate: Numeric;
     usdSellRate: Numeric;
-    /** ລາຄາຂາຍ 1 ບາດ, for the gold-equivalent weight. */
+    /** ລາຄາຂາຍ 1 ບາດ (ຮູບປະພັນ), for the gold-equivalent weight. */
     price1Baht: Numeric;
+    /** ນ້ຳໜັກຄຳໃໝ່ (g) ໃນສາງ. */
+    newGoldG?: Numeric;
+    /** ນ້ຳໜັກຄຳເກົ່າ (g) ໃນສາງ. */
+    oldGoldG?: Numeric;
 }
 export interface Wealth {
     totalLak: Decimal;
-    /** ນ້ຳໜັກ (g) = (ລວມ LAK / ລາຄາຂາຍ 1 ບາດ) × 15 */
+    /** ບາດຄຳຈາກເງິນ (O18) = ລວມ LAK / ລາຄາຂາຍ 1 ບາດ */
+    cashBaht: Decimal;
+    /** ນ້ຳໜັກຄຳທຽບເທົ່າຈາກເງິນ (g, P18) = cashBaht × 15 */
+    cashWeightG: Decimal;
+    /** ນ້ຳໜັກຄຳໃນສາງລວມ (g, S12) = ຄຳໃໝ່ + ຄຳເກົ່າ */
+    stockGoldG: Decimal;
+    /** Wealth ລວມທັງໝົດ (g, Q18) = cashWeightG + stockGoldG */
     weightG: Decimal;
+    /** Wealth ລວມທັງໝົດ (ບາດ) = weightG / 15 */
     baht: Decimal;
 }
 /**
- * TOR §3.7 Module Wealth — total holdings expressed in LAK and then as the
- * weight of gold they would buy at today's price.
+ * TOR §3.7 Module Wealth — total cash & bank holdings converted to LAK at the
+ * sell rates, expressed as gold weight, then added to actual physical gold stock
+ * (new gold + old gold).
  */
 export declare function calculateWealth(input: WealthInput): Wealth;
 export interface GoldTypeAverage {

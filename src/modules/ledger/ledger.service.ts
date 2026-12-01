@@ -477,43 +477,123 @@ export class LedgerService {
    * ---------------------------------------------------------------- */
 
   /**
-   * Total holdings converted to LAK at the SELL rates, then expressed as the
-   * weight of gold they would buy at today's ລາຄາຂາຍ 1 ບາດ.
+   * TOR §3.7 — Module Wealth (ຕາມສູດ Excel):
+   *
+   *   1. ລວມຍອດເງິນສົດ + ທະນາຄານ (BCEL, LDB, ທະນາຄານອື່ນ) ຕາມແຕ່ລະສະກຸນເງິນ
+   *   2. ແປງເປັນ LAK ດ້ວຍອັດຕາແລກປ່ຽນ "ຂາຍ" (THB Sell / USD Sell)
+   *   3. ທຽບເງິນລວມເປັນຄຳ: ບາດ = ລວມ LAK / ລາຄາຂາຍ 1 ບາດ (ຮູບປະພັນ), ກຣາມ = ບາດ × 15
+   *   4. ບວກນ້ຳໜັກຄຳໃນສາງ (ຄຳໃໝ່ + ຄຳເກົ່າ) = Wealth ລວມທັງໝົດ (g)
    */
-  async wealth() {
-    const [coh, context] = await Promise.all([this.coh(), this.pricingContext.load()]);
+  async wealth(asOfDate?: string) {
+    const cleanDate =
+      typeof asOfDate === 'string' && asOfDate.trim() !== '' ? asOfDate.trim() : undefined;
+    const [coh, context] = await Promise.all([
+      this.coh(cleanDate),
+      this.pricingContext.load(cleanDate),
+    ]);
 
-    const totalFor = (currency: Currency): Decimal =>
-      dec(coh.cash.find((c) => c.currency === currency)?.coh ?? 0);
+    const thbSellRate = dec(context.rates.thbSellRate.toFixed());
+    const usdSellRate = dec(context.rates.usdSellRate.toFixed());
+    const price1Baht = dec(context.snapshot.price1Baht.toFixed());
 
-    const wealth = calculateWealth({
-      totalLak: totalFor('LAK'),
-      totalThb: totalFor('THB'),
-      totalUsd: totalFor('USD'),
-      thbSellRate: dec(context.rates.thbSellRate.toFixed()),
-      usdSellRate: dec(context.rates.usdSellRate.toFixed()),
-      price1Baht: dec(context.snapshot.price1Baht.toFixed()),
+    const rowFor = (currency: Currency) => coh.cash.find((c) => c.currency === currency);
+    const lakRow = rowFor('LAK');
+    const thbRow = rowFor('THB');
+    const usdRow = rowFor('USD');
+
+    const summarizeChannel = (lakRaw: string, thbRaw: string, usdRaw: string) => {
+      const lak = dec(lakRaw);
+      const thb = dec(thbRaw);
+      const usd = dec(usdRaw);
+      const totalInLak = lak.plus(thb.mul(thbSellRate)).plus(usd.mul(usdSellRate));
+      return {
+        lak: lak.toFixed(),
+        thb: thb.toFixed(),
+        usd: usd.toFixed(),
+        totalInLak: totalInLak.toFixed(),
+      };
+    };
+
+    const channels = [
+      {
+        key: 'CASH',
+        labelLo: 'ສົດ',
+        ...summarizeChannel(lakRow?.cash ?? '0', thbRow?.cash ?? '0', usdRow?.cash ?? '0'),
+      },
+      {
+        key: 'BCEL',
+        labelLo: 'BCEL',
+        ...summarizeChannel(lakRow?.bcel ?? '0', thbRow?.bcel ?? '0', usdRow?.bcel ?? '0'),
+      },
+      {
+        key: 'LDB',
+        labelLo: 'LDB',
+        ...summarizeChannel(lakRow?.ldb ?? '0', thbRow?.ldb ?? '0', usdRow?.ldb ?? '0'),
+      },
+      {
+        key: 'OTHER_BANK',
+        labelLo: 'ທະນາຄານອື່ນ',
+        ...summarizeChannel(
+          lakRow?.otherBank ?? '0',
+          thbRow?.otherBank ?? '0',
+          usdRow?.otherBank ?? '0',
+        ),
+      },
+    ];
+
+    const banks = coh.bankAccounts.map((acc) => {
+      const pick = (row: typeof lakRow) =>
+        row?.banks.find((b) => b.bankAccountId === acc.id)?.amount ?? '0';
+      return {
+        bankAccountId: acc.id,
+        bankCode: acc.code,
+        bankNameLo: acc.nameLo,
+        ...summarizeChannel(pick(lakRow), pick(thbRow), pick(usdRow)),
+      };
     });
 
-    // The per-currency LAK equivalents are returned rather than left to the
-    // browser: multiplying a Decimal string by a rate in JS means going
-    // through a float, which is exactly what this system avoids everywhere
-    // else — and the error shows up once rates carry decimals (§3.3).
-    const thbInLak = totalFor('THB').mul(dec(context.rates.thbSellRate.toFixed()));
-    const usdInLak = totalFor('USD').mul(dec(context.rates.usdSellRate.toFixed()));
+    const totalLak = dec(lakRow?.cash ?? 0).plus(dec(lakRow?.bankTotal ?? 0));
+    const totalThb = dec(thbRow?.cash ?? 0).plus(dec(thbRow?.bankTotal ?? 0));
+    const totalUsd = dec(usdRow?.cash ?? 0).plus(dec(usdRow?.bankTotal ?? 0));
+    const newGoldG = dec(coh.gold.newG);
+    const oldGoldG = dec(coh.gold.oldG);
+
+    const wealth = calculateWealth({
+      totalLak,
+      totalThb,
+      totalUsd,
+      thbSellRate,
+      usdSellRate,
+      price1Baht,
+      newGoldG,
+      oldGoldG,
+    });
+
+    const thbInLak = totalThb.mul(thbSellRate);
+    const usdInLak = totalUsd.mul(usdSellRate);
 
     return {
-      totalLak: totalFor('LAK').toFixed(),
-      totalThb: totalFor('THB').toFixed(),
-      totalUsd: totalFor('USD').toFixed(),
+      asOf: cleanDate ?? null,
+      totalLak: totalLak.toFixed(),
+      totalThb: totalThb.toFixed(),
+      totalUsd: totalUsd.toFixed(),
       thbSellRate: context.rates.thbSellRate.toFixed(),
       usdSellRate: context.rates.usdSellRate.toFixed(),
+      thbBuybackRate: context.rates.thbBuybackRate.toFixed(),
+      usdBuybackRate: context.rates.usdBuybackRate.toFixed(),
       thbInLak: thbInLak.toFixed(),
       usdInLak: usdInLak.toFixed(),
       price1Baht: context.snapshot.price1Baht.toFixed(),
       grandTotalLak: wealth.totalLak.toFixed(),
+      cashBaht: wealth.cashBaht.toFixed(),
+      cashWeightG: wealth.cashWeightG.toFixed(),
+      newGoldG: newGoldG.toFixed(),
+      oldGoldG: oldGoldG.toFixed(),
+      stockGoldG: wealth.stockGoldG.toFixed(),
       weightG: wealth.weightG.toFixed(),
       baht: wealth.baht.toFixed(),
+      channels,
+      banks,
     };
   }
 

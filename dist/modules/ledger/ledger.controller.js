@@ -40,8 +40,8 @@ let LedgerController = class LedgerController {
     wealthHistory() {
         return this.ledger.wealthHistory();
     }
-    wealth() {
-        return this.ledger.wealth();
+    wealth(query) {
+        return this.ledger.wealth(query.as_of ?? query.asOf);
     }
     cashApAr() {
         return this.ledger.cashApAr();
@@ -81,7 +81,7 @@ __decorate([
 ], LedgerController.prototype, "coh", null);
 __decorate([
     (0, roles_decorator_1.Roles)('ADMIN', 'MANAGER')
-    /** 30 ມື້ລ່າສຸດ — ຕາຕະລາງຫຼັກຂອງໜ້າ Wealth. */
+    /** 30 ມື້ລ່າສຸດ — ຕາຕະລາງປະຫວັດຍອດຄຳລາຍວັນ. */
     ,
     (0, common_1.Get)('wealth/history'),
     openapi.ApiResponse({ status: 200 }),
@@ -90,10 +90,12 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], LedgerController.prototype, "wealthHistory", null);
 __decorate([
+    (0, roles_decorator_1.Roles)('ADMIN', 'MANAGER'),
     (0, common_1.Get)('wealth'),
     openapi.ApiResponse({ status: 200 }),
+    __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", []),
+    __metadata("design:paramtypes", [coh_query_dto_1.CohQueryDto]),
     __metadata("design:returntype", void 0)
 ], LedgerController.prototype, "wealth", null);
 __decorate([

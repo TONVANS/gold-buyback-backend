@@ -32,15 +32,16 @@ export class LedgerController {
   }
 
   @Roles('ADMIN', 'MANAGER')
-  /** 30 ມື້ລ່າສຸດ — ຕາຕະລາງຫຼັກຂອງໜ້າ Wealth. */
+  /** 30 ມື້ລ່າສຸດ — ຕາຕະລາງປະຫວັດຍອດຄຳລາຍວັນ. */
   @Get('wealth/history')
   wealthHistory() {
     return this.ledger.wealthHistory();
   }
 
+  @Roles('ADMIN', 'MANAGER')
   @Get('wealth')
-  wealth() {
-    return this.ledger.wealth();
+  wealth(@Query() query: CohQueryDto) {
+    return this.ledger.wealth(query.as_of ?? query.asOf);
   }
 
   @Roles('ADMIN', 'MANAGER', 'FINANCIAL_CONTROLLER')

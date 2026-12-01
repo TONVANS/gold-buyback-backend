@@ -39,14 +39,40 @@ const BAR_KINDS = new Set<BuybackGoldKind>(['BAR']);
 export class PricingContextService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async load(): Promise<PricingContext> {
-    const [snapshot, softFee, rates] = await Promise.all([
+  async load(asOfDate?: string): Promise<PricingContext> {
+    let beforeDate: Date | undefined;
+    if (typeof asOfDate === 'string' && asOfDate.trim() !== '') {
+      const [y, m, d] = asOfDate.trim().split('-').map(Number);
+      if (y && m && d) {
+        beforeDate = new Date(y, m - 1, d + 1);
+      }
+    }
+
+    const [snapshotFromDate, softFee, ratesFromDate] = await Promise.all([
       this.prisma.priceSnapshot.findFirst({
+        where: beforeDate ? { effectiveAt: { lt: beforeDate } } : undefined,
         orderBy: { effectiveAt: 'desc' },
         include: { lines: true },
       }),
       this.prisma.softGoldFeeSnapshot.findFirst({ orderBy: { effectiveAt: 'desc' } }),
-      this.prisma.exchangeRateSnapshot.findFirst({ orderBy: { effectiveAt: 'desc' } }),
+      this.prisma.exchangeRateSnapshot.findFirst({
+        where: beforeDate ? { effectiveAt: { lt: beforeDate } } : undefined,
+        orderBy: { effectiveAt: 'desc' },
+      }),
+    ]);
+
+    const [snapshot, rates] = await Promise.all([
+      snapshotFromDate ??
+        (beforeDate
+          ? this.prisma.priceSnapshot.findFirst({
+              orderBy: { effectiveAt: 'asc' },
+              include: { lines: true },
+            })
+          : null),
+      ratesFromDate ??
+        (beforeDate
+          ? this.prisma.exchangeRateSnapshot.findFirst({ orderBy: { effectiveAt: 'asc' } })
+          : null),
     ]);
 
     if (!snapshot) throw new NotFoundException('ຍັງບໍ່ມີການຕັ້ງລາຄາ — ກະລຸນາຕັ້ງລາຄາຂາຍ 1 ບາດ ກ່ອນ');
