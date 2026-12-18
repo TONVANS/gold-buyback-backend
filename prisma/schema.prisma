@@ -267,10 +267,11 @@ model User {
   updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
 
-  sessions      Session[]
-  auditLogs     AuditLog[]
-  notifications Notification[] @relation("NotificationRecipient")
-  shifts        Shift[]
+  sessions          Session[]
+  auditLogs         AuditLog[]
+  notifications     Notification[]     @relation("NotificationRecipient")
+  notificationReads NotificationRead[]
+  shifts            Shift[]
 
   @@index([role, isActive])
   @@map("users")
@@ -325,6 +326,9 @@ model Notification {
   refType         String?
   refId           String?
   readAt          DateTime?
+  /// Set automatically when the underlying pending approval/task is completed,
+  /// rejected, or cancelled so stale pending alerts clear for the whole role.
+  resolvedAt      DateTime?
   createdAt       DateTime         @default(now())
 
   /// --- WhatsApp outbox (TOR §10 notification system) ---
@@ -336,12 +340,30 @@ model Notification {
   /// time so a later profile edit cannot redirect an already-queued message.
   whatsappTo       String?
 
-  recipient User? @relation("NotificationRecipient", fields: [recipientUserId], references: [id], onDelete: Cascade)
+  recipient User?              @relation("NotificationRecipient", fields: [recipientUserId], references: [id], onDelete: Cascade)
+  reads     NotificationRead[]
 
+  @@index([recipientUserId, createdAt])
+  @@index([recipientRole, createdAt])
   @@index([recipientUserId, readAt])
   @@index([recipientRole, readAt])
+  @@index([refType, refId, resolvedAt])
   @@index([whatsappStatus, createdAt])
   @@map("notifications")
+}
+
+/// Per-user read receipt for notifications (prevents shared-role readAt collisions).
+model NotificationRead {
+  notificationId String
+  userId         String
+  readAt         DateTime @default(now())
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([notificationId, userId])
+  @@index([userId, readAt])
+  @@map("notification_reads")
 }
 
 // ---------------------------------------------------------------------------

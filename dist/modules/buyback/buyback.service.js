@@ -473,6 +473,7 @@ let BuybackService = class BuybackService {
                     ? `ອະນຸມັດ Buyback ${buyback.code} — ຈ່າຍ ${buyback.payableAmount.toFixed(0)} LAK, ສົ່ງຄຳເຂົ້າໜ້າຄຳເກົ່າ`
                     : `ປະຕິເສດ Buyback ${buyback.code}`,
             }, tx);
+            await this.notifications.resolveByRef('Buyback', id, tx, ['BUYBACK_CREATED']);
             await this.notifications.notify({
                 kind: 'APPROVAL_RESULT',
                 recipientUserId: buyback.createdById,
@@ -587,6 +588,7 @@ let BuybackService = class BuybackService {
                 after: { status: 'CANCELLED', reason: dto.reason ?? null },
                 summary: `ຍົກເລີກ Buyback ${buyback.code}${dto.reason ? ` (${dto.reason})` : ''}`,
             }, tx);
+            await this.notifications.resolveByRef('Buyback', id, tx, ['BUYBACK_CREATED']);
             if (buyback.createdById !== user.id) {
                 await this.notifications.notify({
                     kind: 'APPROVAL_RESULT',
@@ -710,6 +712,7 @@ let BuybackService = class BuybackService {
                 before: { code: buyback.code, status: buyback.status },
                 summary: `ລຶບລາຍການ Buyback ${buyback.code}`,
             }, tx);
+            await this.notifications.resolveByRef('Buyback', id, tx, ['BUYBACK_CREATED']);
             return { id, deleted: true };
         });
     }

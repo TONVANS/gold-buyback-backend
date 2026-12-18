@@ -395,6 +395,8 @@ export class ShiftsService {
         tx,
       );
 
+      await this.notifications.resolveByRef('Shift', id, tx, ['SHIFT_CLOSE']);
+
       await this.notifications.notify(
         {
           kind: 'APPROVAL_RESULT',

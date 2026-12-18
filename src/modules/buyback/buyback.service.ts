@@ -588,6 +588,8 @@ export class BuybackService {
         tx,
       );
 
+      await this.notifications.resolveByRef('Buyback', id, tx, ['BUYBACK_CREATED']);
+
       await this.notifications.notify(
         {
           kind: 'APPROVAL_RESULT',
@@ -746,6 +748,8 @@ export class BuybackService {
         },
         tx,
       );
+
+      await this.notifications.resolveByRef('Buyback', id, tx, ['BUYBACK_CREATED']);
 
       if (buyback.createdById !== user.id) {
         await this.notifications.notify(
@@ -913,6 +917,8 @@ export class BuybackService {
         },
         tx,
       );
+
+      await this.notifications.resolveByRef('Buyback', id, tx, ['BUYBACK_CREATED']);
 
       return { id, deleted: true };
     });

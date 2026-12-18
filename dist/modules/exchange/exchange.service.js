@@ -601,6 +601,7 @@ let ExchangeService = class ExchangeService {
                 after: { status: next },
                 summary: `${dto.decision === 'APPROVED' ? 'ອະນຸມັດ' : 'ປະຕິເສດ'}ລາຍການປ່ຽນເປັນເງິນ ${exchange.code}`,
             }, tx);
+            await this.notifications.resolveByRef('GoldExchange', id, tx, ['EXCHANGE_CREATED']);
             await this.notifications.notify({
                 kind: 'APPROVAL_RESULT',
                 recipientUserId: exchange.createdById,
@@ -650,6 +651,7 @@ let ExchangeService = class ExchangeService {
                 after: { status: 'CANCELLED', reason: dto.reason ?? null },
                 summary: `ຍົກເລີກລາຍການປ່ຽນເປັນເງິນ ${exchange.code}${dto.reason ? ` (${dto.reason})` : ''}`,
             }, tx);
+            await this.notifications.resolveByRef('GoldExchange', id, tx, ['EXCHANGE_CREATED']);
             if (exchange.createdById !== user.id) {
                 await this.notifications.notify({
                     kind: 'APPROVAL_RESULT',
@@ -769,6 +771,7 @@ let ExchangeService = class ExchangeService {
                 before: { code: exchange.code, status: exchange.status },
                 summary: `ລຶບລາຍການປ່ຽນເປັນເງິນ ${exchange.code}`,
             }, tx);
+            await this.notifications.resolveByRef('GoldExchange', id, tx, ['EXCHANGE_CREATED']);
             return { id, deleted: true };
         });
     }

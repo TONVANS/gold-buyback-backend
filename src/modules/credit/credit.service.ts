@@ -798,6 +798,8 @@ export class CreditService {
         tx,
       );
 
+      await this.notifications.resolveByRef('GoldCredit', id, tx, ['CREDIT_CREATED']);
+
       await this.notifications.notify(
         {
           kind: 'APPROVAL_RESULT',
@@ -862,6 +864,8 @@ export class CreditService {
         tx,
       );
 
+      await this.notifications.resolveByRef('GoldCredit', id, tx, ['CREDIT_CREATED']);
+
       if (credit.createdById !== user.id) {
         await this.notifications.notify(
           {
@@ -916,6 +920,8 @@ export class CreditService {
         },
         tx,
       );
+
+      await this.notifications.resolveByRef('GoldCredit', id, tx, ['CREDIT_CREATED']);
 
       return { id, deleted: true };
     });

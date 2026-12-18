@@ -458,6 +458,33 @@ export class StockService {
         tx,
       );
 
+      await this.notifications.resolveByRef('StockMovement', id, tx, ['STOCK_OUT_APPROVAL']);
+
+      // Notify creator of the review outcome unless a FACTORY_ASSESSMENT alert was
+      // already sent to Warehouse for this same approval.
+      if (
+        movement.createdById &&
+        movement.createdById !== user.id &&
+        !(dto.decision === 'APPROVED' && isFactory)
+      ) {
+        await this.notifications.notify(
+          {
+            kind: 'APPROVAL_RESULT',
+            recipientUserId: movement.createdById,
+            title:
+              dto.decision === 'APPROVED'
+                ? `Stock OUT ${movement.code} ຖືກອະນຸມັດແລ້ວ`
+                : `Stock OUT ${movement.code} ຖືກປະຕິເສດ`,
+            body:
+              dto.reason ??
+              `${movement.totalGoldG.toFixed()} g${movement.partner ? ` ໄປ ${movement.partner.nameLo}` : ''}`,
+            refType: 'StockMovement',
+            refId: id,
+          },
+          tx,
+        );
+      }
+
       return updated;
     });
   }
@@ -711,6 +738,10 @@ export class StockService {
         },
         tx,
       );
+
+      await this.notifications.resolveByRef('StockMovement', tracking.movementId, tx, [
+        'FACTORY_ASSESSMENT',
+      ]);
 
       return updated;
     });
@@ -1857,6 +1888,8 @@ export class StockService {
         },
         tx,
       );
+
+      await this.notifications.resolveByRef('GoldHandover', id, tx, ['GOLD_HANDOVER']);
 
       await this.notifications.notify(
         {
@@ -3261,6 +3294,8 @@ export class StockService {
         tx,
       );
 
+      await this.notifications.resolveByRef('GoldHandover', id, tx, ['GOLD_HANDOVER']);
+
       return tx.goldHandover.findUniqueOrThrow({ where: { id } });
     });
   }
@@ -3303,6 +3338,8 @@ export class StockService {
         },
         tx,
       );
+
+      await this.notifications.resolveByRef('GoldHandover', id, tx, ['GOLD_HANDOVER']);
 
       return { id, deleted: true };
     });

@@ -17,8 +17,23 @@ export class NotificationsController {
   ) {}
 
   @Get()
-  list(@CurrentUser() user: AuthenticatedUser, @Query('unread') unread?: string) {
-    return this.notifications.listForUser(user.id, user.role, unread === 'true');
+  list(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('unread') unread?: string,
+    @Query('limit') limit?: string,
+    @Query('cursor') cursor?: string,
+  ) {
+    const parsedLimit = limit ? Number(limit) : undefined;
+    return this.notifications.listForUser(user.id, user.role, {
+      unreadOnly: unread === 'true',
+      limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+      cursor: cursor?.trim() || undefined,
+    });
+  }
+
+  @Patch('read-all')
+  markAllRead(@CurrentUser() user: AuthenticatedUser) {
+    return this.notifications.markAllRead(user.id, user.role);
   }
 
   @Patch(':id/read')

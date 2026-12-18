@@ -405,6 +405,24 @@ let StockService = class StockService {
                 after: { status: updated.status },
                 summary: `${dto.decision === 'APPROVED' ? 'ອະນຸມັດ' : 'ປະຕິເສດ'} Stock OUT ${movement.code}`,
             }, tx);
+            await this.notifications.resolveByRef('StockMovement', id, tx, ['STOCK_OUT_APPROVAL']);
+            // Notify creator of the review outcome unless a FACTORY_ASSESSMENT alert was
+            // already sent to Warehouse for this same approval.
+            if (movement.createdById &&
+                movement.createdById !== user.id &&
+                !(dto.decision === 'APPROVED' && isFactory)) {
+                await this.notifications.notify({
+                    kind: 'APPROVAL_RESULT',
+                    recipientUserId: movement.createdById,
+                    title: dto.decision === 'APPROVED'
+                        ? `Stock OUT ${movement.code} ຖືກອະນຸມັດແລ້ວ`
+                        : `Stock OUT ${movement.code} ຖືກປະຕິເສດ`,
+                    body: dto.reason ??
+                        `${movement.totalGoldG.toFixed()} g${movement.partner ? ` ໄປ ${movement.partner.nameLo}` : ''}`,
+                    refType: 'StockMovement',
+                    refId: id,
+                }, tx);
+            }
             return updated;
         });
     }
@@ -612,6 +630,9 @@ let StockService = class StockService {
                     ? `ແກ້ໄຂນ້ຳໜັກ FACTORY ປະເມີນ ${tracking.movement.code} = ${assessed.toFixed()} g`
                     : `FACTORY ປະເມີນ ${tracking.movement.code} = ${assessed.toFixed()} g`,
             }, tx);
+            await this.notifications.resolveByRef('StockMovement', tracking.movementId, tx, [
+                'FACTORY_ASSESSMENT',
+            ]);
             return updated;
         });
     }
@@ -1504,6 +1525,7 @@ let StockService = class StockService {
                 entityId: id,
                 summary: `${dto.decision === 'APPROVED' ? 'ຮັບ' : 'ປະຕິເສດ'}ການມອບຄຳ ${handover.code}`,
             }, tx);
+            await this.notifications.resolveByRef('GoldHandover', id, tx, ['GOLD_HANDOVER']);
             await this.notifications.notify({
                 kind: 'APPROVAL_RESULT',
                 recipientUserId: handover.createdById,
@@ -2710,6 +2732,7 @@ let StockService = class StockService {
                 after: { status: 'CANCELLED', reason: dto.reason ?? null },
                 summary: `ຍົກເລີກການມອບຄຳ ${handover.code}${dto.reason ? ` (${dto.reason})` : ''}`,
             }, tx);
+            await this.notifications.resolveByRef('GoldHandover', id, tx, ['GOLD_HANDOVER']);
             return tx.goldHandover.findUniqueOrThrow({ where: { id } });
         });
     }
@@ -2741,6 +2764,7 @@ let StockService = class StockService {
                 before: { code: handover.code, status: handover.status },
                 summary: `ລຶບການມອບຄຳ ${handover.code}`,
             }, tx);
+            await this.notifications.resolveByRef('GoldHandover', id, tx, ['GOLD_HANDOVER']);
             return { id, deleted: true };
         });
     }

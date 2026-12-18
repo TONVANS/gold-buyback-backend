@@ -658,6 +658,7 @@ let CreditService = class CreditService {
                 after: { status: next },
                 summary: `${dto.decision === 'APPROVED' ? 'ອະນຸມັດ' : 'ປະຕິເສດ'} ສິນເຊື່ອ ${credit.code}`,
             }, tx);
+            await this.notifications.resolveByRef('GoldCredit', id, tx, ['CREDIT_CREATED']);
             await this.notifications.notify({
                 kind: 'APPROVAL_RESULT',
                 recipientUserId: credit.createdById,
@@ -706,6 +707,7 @@ let CreditService = class CreditService {
                 after: { status: 'CANCELLED', reason: dto.reason ?? null },
                 summary: `ຍົກເລີກສິນເຊື່ອ ${credit.code}${dto.reason ? ` (${dto.reason})` : ''}`,
             }, tx);
+            await this.notifications.resolveByRef('GoldCredit', id, tx, ['CREDIT_CREATED']);
             if (credit.createdById !== user.id) {
                 await this.notifications.notify({
                     kind: 'APPROVAL_RESULT',
@@ -746,6 +748,7 @@ let CreditService = class CreditService {
                 before: { code: credit.code, status: credit.status },
                 summary: `ລຶບລາຍການສິນເຊື່ອ ${credit.code}`,
             }, tx);
+            await this.notifications.resolveByRef('GoldCredit', id, tx, ['CREDIT_CREATED']);
             return { id, deleted: true };
         });
     }

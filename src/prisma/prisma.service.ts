@@ -1,9 +1,12 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(PrismaService.name);
+  private readonly txCommitHooks = new WeakMap<object, Array<() => void>>();
+
   /**
    * The connection string is passed in explicitly rather than left to
    * PrismaClient's own .env discovery.
@@ -17,6 +20,52 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     super({
       datasources: { db: { url: config.getOrThrow<string>('DATABASE_URL') } },
     });
+
+    // Wrap interactive `$transaction` so side-effects registered via `onCommit`
+    // (e.g. Socket.IO notifications) fire ONLY after PostgreSQL commits and
+    // never leak on rollback or race ahead of the commit.
+    const rawTransaction = this.$transaction.bind(this) as (...args: unknown[]) => Promise<unknown>;
+    this.$transaction = (async (...args: unknown[]) => {
+      if (typeof args[0] === 'function') {
+        const fn = args[0] as (tx: Prisma.TransactionClient) => Promise<unknown>;
+        const hooks: Array<() => void> = [];
+        const result = await rawTransaction(async (tx: Prisma.TransactionClient) => {
+          hooks.length = 0;
+          this.txCommitHooks.set(tx, hooks);
+          return fn(tx);
+        }, ...args.slice(1));
+
+        for (const hook of hooks) {
+          try {
+            hook();
+          } catch (err) {
+            this.logger.warn(
+              `Post-commit hook failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+        return result;
+      }
+
+      return rawTransaction(...args);
+    }) as typeof this.$transaction;
+  }
+
+  /**
+   * Run `fn` after the interactive transaction `tx` commits.
+   * When called outside a transaction (`tx` is undefined), `fn` runs immediately.
+   */
+  onCommit(tx: Prisma.TransactionClient | undefined, fn: () => void): void {
+    if (!tx) {
+      fn();
+      return;
+    }
+    const hooks = this.txCommitHooks.get(tx);
+    if (hooks) {
+      hooks.push(fn);
+      return;
+    }
+    fn();
   }
 
   async onModuleInit(): Promise<void> {

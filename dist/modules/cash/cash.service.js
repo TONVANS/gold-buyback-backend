@@ -233,6 +233,7 @@ let CashService = class CashService {
                         .join(' · ')}`
                     : `ປະຕິເສດ${request.direction === 'WITHDRAW' ? 'ເບີກເງິນ' : 'ມອບເງິນ'}`,
             }, tx);
+            await this.notifications.resolveByRef('CashRequest', id, tx, ['CASH_REQUEST']);
             await this.notifications.notify({
                 kind: 'APPROVAL_RESULT',
                 recipientUserId: request.requestedById,

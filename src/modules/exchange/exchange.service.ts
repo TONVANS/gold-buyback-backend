@@ -738,6 +738,8 @@ export class ExchangeService {
         tx,
       );
 
+      await this.notifications.resolveByRef('GoldExchange', id, tx, ['EXCHANGE_CREATED']);
+
       await this.notifications.notify(
         {
           kind: 'APPROVAL_RESULT',
@@ -802,6 +804,8 @@ export class ExchangeService {
         },
         tx,
       );
+
+      await this.notifications.resolveByRef('GoldExchange', id, tx, ['EXCHANGE_CREATED']);
 
       if (exchange.createdById !== user.id) {
         await this.notifications.notify(
@@ -971,6 +975,8 @@ export class ExchangeService {
         },
         tx,
       );
+
+      await this.notifications.resolveByRef('GoldExchange', id, tx, ['EXCHANGE_CREATED']);
 
       return { id, deleted: true };
     });
